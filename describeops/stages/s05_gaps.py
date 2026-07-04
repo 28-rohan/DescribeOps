@@ -41,12 +41,36 @@ idempotent and safe to re-run via `describeops run --from-stage 5`.
 from __future__ import annotations
 
 import json
-import wave
+import sys
+import types
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import transformers
+
+from describeops.stages._audio import load_pcm16_mono
+
+
+def _stub_broken_torchcodec() -> None:
+    """transformers' audio-classification pipeline unconditionally imports
+    torchcodec if it's installed, but torchcodec's native DLLs don't load
+    on Windows (a known upstream issue). We only ever pass it a raw numpy
+    array, never a torchcodec decoder, so stub the module rather than
+    require a working torchcodec build just to satisfy an unused import.
+    """
+    if "torchcodec" in sys.modules:
+        return
+    try:
+        import torchcodec  # noqa: F401
+    except Exception:
+        stub = types.ModuleType("torchcodec")
+        decoders = types.ModuleType("torchcodec.decoders")
+        decoders.AudioDecoder = type("AudioDecoder", (), {})
+        stub.decoders = decoders
+        sys.modules["torchcodec"] = stub
+        sys.modules["torchcodec.decoders"] = decoders
+
 
 _PADDING_SEC = 0.15
 _MIN_USABLE_DURATION_SEC = 1.2
@@ -115,14 +139,6 @@ def _pad_and_filter(
     return usable
 
 
-def _load_audio_samples(audio_path: Path) -> np.ndarray:
-    with wave.open(str(audio_path), "rb") as wav_file:
-        n_frames = wav_file.getnframes()
-        raw = wav_file.readframes(n_frames)
-    samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-    return samples
-
-
 def _classify_label(label: str) -> str:
     if label in _MUSIC_LABELS:
         return "music"
@@ -168,7 +184,8 @@ def run(run_dir: str | Path) -> dict[str, Any]:
     raw_gaps = _complement_regions(speech_map["speech_regions"], duration_sec)
     usable_gaps = _pad_and_filter(raw_gaps)
 
-    samples = _load_audio_samples(audio_path)
+    samples = load_pcm16_mono(audio_path)
+    _stub_broken_torchcodec()
     classifier = transformers.pipeline("audio-classification", model=_AST_MODEL)
 
     gaps = []

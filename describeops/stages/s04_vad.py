@@ -36,6 +36,9 @@ from pathlib import Path
 from typing import Any
 
 import silero_vad
+import torch
+
+from describeops.stages._audio import load_pcm16_mono
 
 _SAMPLE_RATE = 16000
 _TIME_RESOLUTION_SEC = 0.01  # 10ms, per plan §2
@@ -81,7 +84,10 @@ def run(
         raise FileNotFoundError(f"audio file not found: {audio_path}")
 
     model = silero_vad.load_silero_vad()
-    audio = silero_vad.read_audio(str(audio_path), sampling_rate=_SAMPLE_RATE)
+    # silero_vad.read_audio() goes through torchaudio, whose sox/soundfile
+    # backends aren't available on Windows; S1 always extracts 16kHz mono
+    # PCM, so read it directly instead.
+    audio = torch.from_numpy(load_pcm16_mono(audio_path))
 
     # time_resolution=2 -> timestamps rounded to 2 decimal places (10ms).
     timestamps = silero_vad.get_speech_timestamps(

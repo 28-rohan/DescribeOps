@@ -21,7 +21,6 @@ FAKE_TIMESTAMPS = [
 
 def _patch_silero(monkeypatch):
     monkeypatch.setattr(silero_vad, "load_silero_vad", lambda: object())
-    monkeypatch.setattr(silero_vad, "read_audio", lambda path, sampling_rate=16000: "FAKE_AUDIO")
     monkeypatch.setattr(
         silero_vad,
         "get_speech_timestamps",
