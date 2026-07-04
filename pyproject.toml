@@ -8,6 +8,7 @@ dependencies = [
     "scenedetect>=0.7",
     "opencv-python>=4.9",
     "whisperx>=3.8.6",
+    "silero-vad>=6.2.1",
 ]
 
 [dependency-groups]
