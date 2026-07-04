@@ -38,6 +38,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
+
+# Loads ANTHROPIC_API_KEY / GEMINI_API_KEY from a .env file at the repo
+# root into the environment, if present. This is the sole gateway for
+# LLM/VLM calls (per CLAUDE.md), so loading here covers every entrypoint
+# (CLI, scripts, tests) without needing to load .env in each of them.
+load_dotenv()
+
 DEFAULT_DB_PATH = Path("runs") / "llm_costs.sqlite3"
 DEFAULT_LOCAL_VLM_MODEL = "Qwen/Qwen2.5-VL-7B-Instruct"
 DEFAULT_CLAUDE_VISION_MODEL = "claude-sonnet-5"
