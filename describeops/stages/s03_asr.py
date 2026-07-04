@@ -1,0 +1,169 @@
+"""S3 — asr.
+
+Reads S1's `media.json` for the extracted audio track, transcribes it with
+WhisperX (word-level forced alignment on top of Whisper's segment
+transcription), and writes `transcript.json` plus a `captions.srt` into the
+run directory.
+
+Input: `run_dir/media.json`, as written by `s01_ingest.run`. The video must
+have an audio track (`media["has_audio"]` is true).
+
+Output JSON (`transcript.json`), all timestamps float seconds from video
+start::
+
+    {
+        "video_id": str,
+        "source_path": str,
+        "audio_path": str,
+        "language": str,
+        "model": str,               # WhisperX model name used
+        "segments": [
+            {
+                "start": float,
+                "end": float,
+                "text": str,
+                "words": [
+                    {"word": str, "start": float, "end": float, "score": float | null}
+                ]
+            }
+        ],
+        "words": [                  # flattened across all segments, in order
+            {"word": str, "start": float, "end": float, "score": float | null}
+        ],
+        "captions_path": str
+    }
+
+WhisperX occasionally leaves a word unaligned (no start/end in its output,
+e.g. for stray punctuation or numerals); those words are dropped rather
+than emitted with fabricated timestamps, since every timestamp in this
+pipeline must be a real float second.
+
+Re-running `run()` overwrites transcript.json and captions.srt in place —
+this stage is idempotent and safe to re-run via `describeops run
+--from-stage 3`.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import whisperx
+
+
+class ASRError(RuntimeError):
+    """Raised when transcription can't proceed (e.g. no audio track)."""
+
+
+def _format_srt_timestamp(seconds: float) -> str:
+    millis_total = round(seconds * 1000)
+    hours, millis_total = divmod(millis_total, 3_600_000)
+    minutes, millis_total = divmod(millis_total, 60_000)
+    secs, millis = divmod(millis_total, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+
+
+def _write_srt(segments: list[dict[str, Any]], srt_path: Path) -> None:
+    lines = []
+    for i, segment in enumerate(segments, start=1):
+        lines.append(str(i))
+        start_ts = _format_srt_timestamp(segment["start"])
+        end_ts = _format_srt_timestamp(segment["end"])
+        lines.append(f"{start_ts} --> {end_ts}")
+        lines.append(segment["text"].strip())
+        lines.append("")
+    srt_path.write_text("\n".join(lines))
+
+
+def _clean_words(raw_words: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    words = []
+    for w in raw_words:
+        if "start" not in w or "end" not in w:
+            continue
+        words.append(
+            {
+                "word": w["word"],
+                "start": float(w["start"]),
+                "end": float(w["end"]),
+                "score": float(w["score"]) if w.get("score") is not None else None,
+            }
+        )
+    return words
+
+
+def run(
+    run_dir: str | Path,
+    model_name: str = "medium",
+    device: str = "cpu",
+    compute_type: str = "int8",
+) -> dict[str, Any]:
+    """Transcribe the ingested audio with WhisperX and write transcript.json.
+
+    Args:
+        run_dir: run directory containing `media.json` (from S1 ingest).
+        model_name: WhisperX/Whisper model to load (e.g. "medium", "large-v3").
+        device: "cpu" or "cuda".
+        compute_type: ctranslate2 compute type (e.g. "int8", "float16").
+
+    Returns:
+        The transcript.json dict (also written to `run_dir/transcript.json`).
+    """
+    run_dir = Path(run_dir)
+    media_json_path = run_dir / "media.json"
+    if not media_json_path.is_file():
+        raise FileNotFoundError(
+            f"media.json not found in {run_dir}; run S1 ingest first"
+        )
+
+    media = json.loads(media_json_path.read_text())
+    if not media["has_audio"] or not media["audio_path"]:
+        raise ASRError(f"no audio track to transcribe for video {media['video_id']}")
+
+    audio_path = Path(media["audio_path"])
+    if not audio_path.is_file():
+        raise FileNotFoundError(f"audio file not found: {audio_path}")
+
+    model = whisperx.load_model(model_name, device, compute_type=compute_type)
+    audio = whisperx.load_audio(str(audio_path))
+    transcription = model.transcribe(audio, batch_size=16)
+
+    language = transcription["language"]
+    align_model, metadata = whisperx.load_align_model(
+        language_code=language, device=device
+    )
+    aligned = whisperx.align(
+        transcription["segments"], align_model, metadata, audio, device
+    )
+
+    segments = []
+    all_words = []
+    for segment in aligned["segments"]:
+        words = _clean_words(segment.get("words", []))
+        segments.append(
+            {
+                "start": float(segment["start"]),
+                "end": float(segment["end"]),
+                "text": segment["text"].strip(),
+                "words": words,
+            }
+        )
+        all_words.extend(words)
+
+    captions_path = run_dir / "captions.srt"
+    _write_srt(segments, captions_path)
+
+    transcript: dict[str, Any] = {
+        "video_id": media["video_id"],
+        "source_path": media["source_path"],
+        "audio_path": str(audio_path),
+        "language": language,
+        "model": model_name,
+        "segments": segments,
+        "words": all_words,
+        "captions_path": str(captions_path),
+    }
+
+    (run_dir / "transcript.json").write_text(json.dumps(transcript, indent=2))
+
+    return transcript

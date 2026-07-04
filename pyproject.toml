@@ -7,6 +7,7 @@ requires-python = ">=3.11"
 dependencies = [
     "scenedetect>=0.7",
     "opencv-python>=4.9",
+    "whisperx>=3.8.6",
 ]
 
 [dependency-groups]
