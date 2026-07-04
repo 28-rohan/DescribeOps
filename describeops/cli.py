@@ -29,19 +29,28 @@ STAGES: list[tuple[int, str, str, str]] = [
     (3, "asr", "describeops.stages.s03_asr", "transcript.json"),
     (4, "vad", "describeops.stages.s04_vad", "speech_map.json"),
     (5, "gaps", "describeops.stages.s05_gaps", "gaps.json"),
+    (6, "scenes", "describeops.stages.s06_scenes", "scenes.json"),
 ]
 
 _MAX_STAGE = STAGES[-1][0]
 
 
 def _run_stage(
-    number: int, module_name: str, video_path: Path, run_dir: Path, asr_model: str
+    number: int,
+    module_name: str,
+    video_path: Path,
+    run_dir: Path,
+    asr_model: str,
+    scenes_backend: str,
+    scenes_model: str | None,
 ) -> None:
     module = import_module(module_name)
     if number == 1:
         module.run(video_path, run_dir)
     elif number == 3:
         module.run(run_dir, model_name=asr_model)
+    elif number == 6:
+        module.run(run_dir, backend=scenes_backend, model=scenes_model)
     else:
         module.run(run_dir)
 
@@ -52,12 +61,17 @@ def run_pipeline(
     to_stage: int = _MAX_STAGE,
     runs_root: str | Path = "runs",
     asr_model: str = "medium",
+    scenes_backend: str = "local",
+    scenes_model: str | None = None,
 ) -> Path:
     """Run pipeline stages [from_stage, to_stage] over a video.
 
     Args:
         asr_model: WhisperX model name for S3 (default "medium" per plan §1;
             CI uses a smaller model for speed).
+        scenes_backend: "local" (default, Qwen2.5-VL), "claude", or "gemini"
+            for S6 scene understanding (comparison arms; never the default).
+        scenes_model: model name for S6; defaults per scenes_backend if not given.
 
     Returns the run directory the stage artifacts were written to.
     """
@@ -77,7 +91,9 @@ def run_pipeline(
         if not from_stage <= number <= to_stage:
             continue
         print(f"[S{number} {name}] running...")
-        _run_stage(number, module_name, video_path, run_dir, asr_model)
+        _run_stage(
+            number, module_name, video_path, run_dir, asr_model, scenes_backend, scenes_model
+        )
         print(f"[S{number} {name}] wrote {run_dir / artifact}")
 
     return run_dir
@@ -108,6 +124,17 @@ def main(argv: list[str] | None = None) -> int:
         default="medium",
         help="WhisperX model name for S3 asr (default: medium)",
     )
+    run_parser.add_argument(
+        "--scenes-backend",
+        default="local",
+        choices=["local", "claude", "gemini"],
+        help="VLM backend for S6 scenes (default: local)",
+    )
+    run_parser.add_argument(
+        "--scenes-model",
+        default=None,
+        help="model name for S6 scenes (default: per-backend default)",
+    )
 
     args = parser.parse_args(argv)
 
@@ -118,6 +145,8 @@ def main(argv: list[str] | None = None) -> int:
             to_stage=args.to_stage,
             runs_root=args.runs_root,
             asr_model=args.asr_model,
+            scenes_backend=args.scenes_backend,
+            scenes_model=args.scenes_model,
         )
     except (ValueError, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)

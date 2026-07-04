@@ -245,8 +245,18 @@ def _gemini_generate(model: str, contents: Any, max_tokens: int) -> tuple[str, i
         contents=contents,
         config=types.GenerateContentConfig(max_output_tokens=max_tokens),
     )
+    if response.text is None:
+        # Blocked (safety filter), no candidates, or a non-text response
+        # (e.g. hit max_tokens before emitting any text).
+        finish_reason = response.candidates[0].finish_reason if response.candidates else None
+        raise LLMClientError(
+            f"gemini returned no text (finish_reason={finish_reason!r}, "
+            f"prompt_feedback={response.prompt_feedback!r})"
+        )
     usage = response.usage_metadata
-    return response.text, usage.prompt_token_count, usage.candidates_token_count
+    prompt_tokens = usage.prompt_token_count or 0
+    completion_tokens = usage.candidates_token_count or 0
+    return response.text, prompt_tokens, completion_tokens
 
 
 def _messages_to_gemini_contents(messages: list[dict[str, Any]]) -> list[Any]:

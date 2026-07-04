@@ -209,10 +209,17 @@ class _FakeGeminiUsageMetadata:
         self.candidates_token_count = candidates_token_count
 
 
+class _FakeGeminiCandidate:
+    def __init__(self, finish_reason):
+        self.finish_reason = finish_reason
+
+
 class _FakeGeminiResponse:
-    def __init__(self, text, prompt_tokens, completion_tokens):
+    def __init__(self, text, prompt_tokens, completion_tokens, finish_reason="STOP"):
         self.text = text
         self.usage_metadata = _FakeGeminiUsageMetadata(prompt_tokens, completion_tokens)
+        self.candidates = [_FakeGeminiCandidate(finish_reason)] if finish_reason else []
+        self.prompt_feedback = None
 
 
 class _FakeGeminiModels:
@@ -295,6 +302,26 @@ def test_complete_gemini_unknown_model_pricing_raises(tmp_path, monkeypatch):
             backend="gemini",
             db_path=db_path,
         )
+
+
+def test_complete_gemini_blocked_response_raises(tmp_path, monkeypatch):
+    response = _FakeGeminiResponse(text=None, prompt_tokens=50, completion_tokens=0,
+                                    finish_reason="SAFETY")
+    fake_client = _FakeGeminiClient(response)
+    monkeypatch.setattr(genai, "Client", lambda: fake_client)
+    db_path = tmp_path / "costs.sqlite3"
+
+    with pytest.raises(llm_client.LLMClientError, match="SAFETY"):
+        llm_client.complete(
+            stage="s06_scenes",
+            model="gemini-2.5-flash-lite",
+            messages=[{"role": "user", "content": "hi"}],
+            backend="gemini",
+            db_path=db_path,
+        )
+
+    # A raised call must not be logged as a successful (and free/priced) call.
+    assert llm_client.get_calls(db_path) == []
 
 
 def test_complete_unknown_backend_raises(tmp_path):
