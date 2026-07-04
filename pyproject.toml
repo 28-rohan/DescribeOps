@@ -9,6 +9,8 @@ dependencies = [
     "opencv-python>=4.9",
     "whisperx>=3.8.6",
     "silero-vad>=6.2.1",
+    "transformers>=4.57.6",
+    "numpy>=2.4.6",
 ]
 
 [dependency-groups]
