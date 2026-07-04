@@ -8,8 +8,9 @@
 - All LLM/VLM calls go through llm/client.py which logs tokens, cost, latency,
   and stage name to SQLite. No raw model calls elsewhere.
 - Default model backend is local (Qwen2.5-VL-7B-Instruct, 4-bit). Claude API
-  is used only for the optional comparison arm on the golden eval set —
-  keep this path behind a config flag, never the default.
+  and Gemini (cheap third comparison point, e.g. gemini-2.5-flash-lite) are
+  used only as optional comparison arms on the golden eval set — keep both
+  paths behind an explicit `backend=` argument, never the default.
 - All timestamps are float seconds from video start. No ms ints, no strings.
 
 ## Workflow

@@ -91,6 +91,15 @@ def test_scenes_claude_backend_uses_claude_default_model(run_dir_with_shots, mon
     assert result["model"] == llm_client.DEFAULT_CLAUDE_VISION_MODEL
 
 
+def test_scenes_gemini_backend_uses_gemini_default_model(run_dir_with_shots, monkeypatch):
+    monkeypatch.setattr(llm_client, "describe_image", lambda **kwargs: _valid_scene_json())
+
+    result = s06_scenes.run(run_dir_with_shots, backend="gemini")
+
+    assert result["backend"] == "gemini"
+    assert result["model"] == llm_client.DEFAULT_GEMINI_MODEL
+
+
 def test_scenes_repairs_malformed_json(run_dir_with_shots, monkeypatch):
     # shot 0: first call malformed, repair call succeeds. shot 1: succeeds first try.
     responses = [

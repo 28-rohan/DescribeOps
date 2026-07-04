@@ -1,4 +1,5 @@
 import anthropic
+import google.genai as genai
 import pytest
 import qwen_vl_utils
 import torch
@@ -200,6 +201,100 @@ def test_describe_image_claude_backend(tmp_path, monkeypatch):
     assert content_blocks[0]["type"] == "image"
     assert content_blocks[0]["source"]["media_type"] == "image/png"
     assert content_blocks[1] == {"type": "text", "text": "describe this frame as JSON"}
+
+
+class _FakeGeminiUsageMetadata:
+    def __init__(self, prompt_token_count, candidates_token_count):
+        self.prompt_token_count = prompt_token_count
+        self.candidates_token_count = candidates_token_count
+
+
+class _FakeGeminiResponse:
+    def __init__(self, text, prompt_tokens, completion_tokens):
+        self.text = text
+        self.usage_metadata = _FakeGeminiUsageMetadata(prompt_tokens, completion_tokens)
+
+
+class _FakeGeminiModels:
+    def __init__(self, response):
+        self._response = response
+        self.calls = []
+
+    def generate_content(self, **kwargs):
+        self.calls.append(kwargs)
+        return self._response
+
+
+class _FakeGeminiClient:
+    def __init__(self, response):
+        self.models = _FakeGeminiModels(response)
+
+
+def _patch_gemini(monkeypatch, text="hello", prompt_tokens=100, completion_tokens=20):
+    response = _FakeGeminiResponse(text, prompt_tokens, completion_tokens)
+    fake_client = _FakeGeminiClient(response)
+    monkeypatch.setattr(genai, "Client", lambda: fake_client)
+    return fake_client
+
+
+def test_complete_gemini_backend_logs_call(tmp_path, monkeypatch):
+    _patch_gemini(monkeypatch, text="a gemini description", prompt_tokens=600, completion_tokens=80)
+    db_path = tmp_path / "costs.sqlite3"
+
+    result = llm_client.complete(
+        stage="s08_drafts",
+        model="gemini-2.5-flash-lite",
+        messages=[{"role": "user", "content": "describe this frame"}],
+        backend="gemini",
+        db_path=db_path,
+    )
+
+    assert result == "a gemini description"
+
+    calls = llm_client.get_calls(db_path)
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["backend"] == "gemini"
+    assert call["model"] == "gemini-2.5-flash-lite"
+    assert call["prompt_tokens"] == 600
+    assert call["completion_tokens"] == 80
+    # (600/1e6)*0.10 + (80/1e6)*0.40
+    assert call["cost_usd"] == pytest.approx(0.00006 + 0.000032)
+
+
+def test_describe_image_gemini_backend(tmp_path, monkeypatch):
+    fake_client = _patch_gemini(monkeypatch, text='{"setting": "a lab"}')
+    db_path = tmp_path / "costs.sqlite3"
+    image_path = tmp_path / "frame.jpg"
+    image_path.write_bytes(b"fake jpeg bytes")
+
+    result = llm_client.describe_image(
+        stage="s06_scenes",
+        model="gemini-2.5-flash-lite",
+        image_path=image_path,
+        prompt="describe this frame as JSON",
+        backend="gemini",
+        db_path=db_path,
+    )
+
+    assert result == '{"setting": "a lab"}'
+    sent_kwargs = fake_client.models.calls[0]
+    contents = sent_kwargs["contents"]
+    assert contents[1] == "describe this frame as JSON"
+
+
+def test_complete_gemini_unknown_model_pricing_raises(tmp_path, monkeypatch):
+    _patch_gemini(monkeypatch)
+    db_path = tmp_path / "costs.sqlite3"
+
+    with pytest.raises(llm_client.LLMClientError):
+        llm_client.complete(
+            stage="s08_drafts",
+            model="gemini-unknown-model",
+            messages=[{"role": "user", "content": "hi"}],
+            backend="gemini",
+            db_path=db_path,
+        )
 
 
 def test_complete_unknown_backend_raises(tmp_path):

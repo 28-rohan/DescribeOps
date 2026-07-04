@@ -5,8 +5,9 @@ Reads S2's `shots.json` and sends each shot's keyframe to a VLM (via
 description. Writes `scenes.json` into the run directory.
 
 Default backend is "local" (Qwen2.5-VL-7B-Instruct, 4-bit) per CLAUDE.md.
-`backend="claude"` is the optional comparison arm for the golden eval set
-(plan §1) — pass it explicitly, it is never the default.
+`backend="claude"` and `backend="gemini"` are optional comparison arms for
+the golden eval set (plan §1) — pass one explicitly, neither is ever the
+default.
 
 Input: `run_dir/shots.json`, as written by `s02_shots.run`.
 
@@ -152,7 +153,8 @@ def run(
 
     Args:
         run_dir: run directory containing `shots.json` (from S2 shots).
-        backend: "local" (default, Qwen2.5-VL) or "claude" (comparison arm).
+        backend: "local" (default, Qwen2.5-VL), "claude", or "gemini"
+            (comparison arms).
         model: model name; defaults per backend if not given.
         db_path: SQLite file for llm/client.py's cost/trace log.
 
@@ -167,11 +169,11 @@ def run(
     shots_data = json.loads(shots_json_path.read_text())
 
     if model is None:
-        model = (
-            llm_client.DEFAULT_LOCAL_VLM_MODEL
-            if backend == "local"
-            else llm_client.DEFAULT_CLAUDE_VISION_MODEL
-        )
+        model = {
+            "local": llm_client.DEFAULT_LOCAL_VLM_MODEL,
+            "claude": llm_client.DEFAULT_CLAUDE_VISION_MODEL,
+            "gemini": llm_client.DEFAULT_GEMINI_MODEL,
+        }.get(backend, llm_client.DEFAULT_LOCAL_VLM_MODEL)
 
     scenes = [
         _describe_shot(shot, backend, model, Path(db_path)) for shot in shots_data["shots"]

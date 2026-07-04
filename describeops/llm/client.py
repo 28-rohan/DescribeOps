@@ -8,10 +8,13 @@ directly.
 
 Default backend is "local" (self-hosted Qwen2.5-VL-7B-Instruct, 4-bit,
 free — cost is always logged as $0.0). Loading a 7B model in 4-bit
-requires a CUDA GPU (plan §1 assumes Colab/your own GPU for this backend);
-"claude" is the optional comparison-arm backend for the golden eval set
-per plan §1 (Sonnet for drafting/vision, Haiku for compression) —
-callers must pass `backend="claude"` explicitly; it is never the default.
+requires a CUDA GPU (plan §1 assumes Colab/your own GPU for this backend).
+Two comparison-arm backends are available for the golden eval set,
+never the default — callers must pass them explicitly:
+
+- "claude": Sonnet for drafting/vision, Haiku for compression (plan §1).
+- "gemini": a cheap third comparison point (Gemini 2.5 Flash-Lite by
+  default) — useful for a cost/quality spread beyond just local-vs-Claude.
 
 SQLite schema (`llm_calls` table, one row per call), in the file at
 `db_path` (default `runs/llm_costs.sqlite3`, created if missing)::
@@ -19,7 +22,7 @@ SQLite schema (`llm_calls` table, one row per call), in the file at
     id                 INTEGER PRIMARY KEY
     timestamp          TEXT     -- ISO 8601 UTC
     stage              TEXT     -- e.g. "s06_scenes"
-    backend            TEXT     -- "local" | "claude"
+    backend            TEXT     -- "local" | "claude" | "gemini"
     model              TEXT
     prompt_tokens      INTEGER
     completion_tokens  INTEGER
@@ -38,6 +41,7 @@ from typing import Any
 DEFAULT_DB_PATH = Path("runs") / "llm_costs.sqlite3"
 DEFAULT_LOCAL_VLM_MODEL = "Qwen/Qwen2.5-VL-7B-Instruct"
 DEFAULT_CLAUDE_VISION_MODEL = "claude-sonnet-5"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-lite"
 
 # USD per 1M tokens: (input, output). Only models this project actually
 # calls need an entry — per plan §1, Sonnet for drafting/vision, Haiku for
@@ -45,6 +49,12 @@ DEFAULT_CLAUDE_VISION_MODEL = "claude-sonnet-5"
 _CLAUDE_PRICING: dict[str, tuple[float, float]] = {
     "claude-sonnet-5": (3.00, 15.00),
     "claude-haiku-4-5": (1.00, 5.00),
+}
+
+# USD per 1M tokens: (input, output), standard (non-batch) tier.
+_GEMINI_PRICING: dict[str, tuple[float, float]] = {
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-2.5-flash": (0.30, 2.50),
 }
 
 # Lazily-loaded (model, processor) pairs, keyed by model name, so a 7B VLM
@@ -76,18 +86,24 @@ def _init_db(db_path: Path) -> None:
         )
 
 
+_BACKEND_PRICING: dict[str, dict[str, tuple[float, float]]] = {
+    "claude": _CLAUDE_PRICING,
+    "gemini": _GEMINI_PRICING,
+}
+
+
 def _estimate_cost(backend: str, model: str, prompt_tokens: int, completion_tokens: int) -> float:
     if backend == "local":
         return 0.0
-    if backend == "claude":
-        pricing = _CLAUDE_PRICING.get(model)
-        if pricing is None:
-            raise LLMClientError(f"no pricing entry for claude model {model!r}")
-        input_price, output_price = pricing
-        return (prompt_tokens / 1_000_000) * input_price + (
-            completion_tokens / 1_000_000
-        ) * output_price
-    raise LLMClientError(f"unknown backend {backend!r}; expected 'local' or 'claude'")
+    if backend not in _BACKEND_PRICING:
+        raise LLMClientError(f"unknown backend {backend!r}; expected 'local', 'claude', or 'gemini'")
+    pricing = _BACKEND_PRICING[backend].get(model)
+    if pricing is None:
+        raise LLMClientError(f"no pricing entry for {backend} model {model!r}")
+    input_price, output_price = pricing
+    return (prompt_tokens / 1_000_000) * input_price + (
+        completion_tokens / 1_000_000
+    ) * output_price
 
 
 def _log_call(
@@ -211,6 +227,52 @@ def _call_claude(
     return text, response.usage.input_tokens, response.usage.output_tokens
 
 
+def _gemini_generate(model: str, contents: Any, max_tokens: int) -> tuple[str, int, int]:
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client()
+    response = client.models.generate_content(
+        model=model,
+        contents=contents,
+        config=types.GenerateContentConfig(max_output_tokens=max_tokens),
+    )
+    usage = response.usage_metadata
+    return response.text, usage.prompt_token_count, usage.candidates_token_count
+
+
+def _messages_to_gemini_contents(messages: list[dict[str, Any]]) -> list[Any]:
+    from google.genai import types
+
+    contents = []
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, str):
+            text = content
+        else:
+            text = "\n".join(block["text"] for block in content if block.get("type") == "text")
+        role = "model" if message.get("role") == "assistant" else "user"
+        contents.append(types.Content(role=role, parts=[types.Part.from_text(text=text)]))
+    return contents
+
+
+def _call_gemini(
+    model: str, messages: list[dict[str, Any]], max_tokens: int = 1024, **kwargs: Any
+) -> tuple[str, int, int]:
+    contents = _messages_to_gemini_contents(messages)
+    return _gemini_generate(model, contents, max_tokens)
+
+
+def _call_gemini_vision(
+    model: str, image_path: Path, prompt: str, max_tokens: int = 1024
+) -> tuple[str, int, int]:
+    from google.genai import types
+
+    image_bytes = image_path.read_bytes()
+    part = types.Part.from_bytes(data=image_bytes, mime_type=_guess_media_type(image_path))
+    return _gemini_generate(model, [part, prompt], max_tokens)
+
+
 def complete(
     stage: str,
     model: str,
@@ -225,10 +287,10 @@ def complete(
         stage: the calling pipeline stage or agent, e.g. "s08_drafts".
         model: model name (backend-specific).
         messages: Anthropic-style message list (`[{"role": ..., "content": ...}]`).
-        backend: "local" (default, self-hosted Qwen2.5-VL, $0 cost) or
-            "claude" (optional comparison arm; must be requested explicitly).
+        backend: "local" (default, self-hosted Qwen2.5-VL, $0 cost),
+            "claude", or "gemini" (comparison arms; must be requested explicitly).
         db_path: SQLite file to log to (default `runs/llm_costs.sqlite3`).
-        **kwargs: forwarded to the backend call (e.g. `max_tokens` for Claude).
+        **kwargs: forwarded to the backend call (e.g. `max_tokens` for Claude/Gemini).
 
     Returns:
         The model's text response.
@@ -239,8 +301,12 @@ def complete(
         call_fn = lambda: _call_local(model, messages, **kwargs)  # noqa: E731
     elif backend == "claude":
         call_fn = lambda: _call_claude(model, messages, **kwargs)  # noqa: E731
+    elif backend == "gemini":
+        call_fn = lambda: _call_gemini(model, messages, **kwargs)  # noqa: E731
     else:
-        raise LLMClientError(f"unknown backend {backend!r}; expected 'local' or 'claude'")
+        raise LLMClientError(
+            f"unknown backend {backend!r}; expected 'local', 'claude', or 'gemini'"
+        )
 
     return _dispatch_and_log(stage, backend, model, db_path, call_fn)
 
@@ -268,15 +334,16 @@ def describe_image(
 
     Builds the backend-appropriate message shape internally (Qwen2.5-VL's
     chat-template format for "local", Anthropic content blocks for
-    "claude") so callers never touch backend-specific message schemas.
+    "claude", `Part`s for "gemini") so callers never touch
+    backend-specific message schemas.
 
     Args:
         stage: the calling pipeline stage, e.g. "s06_scenes".
         model: model name (backend-specific).
         image_path: path to the keyframe image.
         prompt: the text instruction accompanying the image.
-        backend: "local" (default, self-hosted Qwen2.5-VL) or "claude"
-            (optional comparison arm; must be requested explicitly).
+        backend: "local" (default, self-hosted Qwen2.5-VL), "claude", or
+            "gemini" (comparison arms; must be requested explicitly).
         max_tokens: max tokens to generate.
         db_path: SQLite file to log to (default `runs/llm_costs.sqlite3`).
 
@@ -318,7 +385,13 @@ def describe_image(
             }
         ]
         call_fn = lambda: _call_claude(model, messages, max_tokens=max_tokens)  # noqa: E731
+    elif backend == "gemini":
+        call_fn = lambda: _call_gemini_vision(  # noqa: E731
+            model, image_path, prompt, max_tokens=max_tokens
+        )
     else:
-        raise LLMClientError(f"unknown backend {backend!r}; expected 'local' or 'claude'")
+        raise LLMClientError(
+            f"unknown backend {backend!r}; expected 'local', 'claude', or 'gemini'"
+        )
 
     return _dispatch_and_log(stage, backend, model, db_path, call_fn)
