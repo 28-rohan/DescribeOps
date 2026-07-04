@@ -1,0 +1,115 @@
+"""describeops CLI.
+
+Usage::
+
+    describeops run VIDEO [--from-stage N] [--to-stage M] [--runs-root DIR]
+
+Runs pipeline stages in order over VIDEO, caching each stage's JSON output
+under ``<runs-root>/<video_id>/`` (video_id = the video filename stem).
+``--from-stage N`` skips earlier stages and relies on their cached outputs
+being present in the run directory; each stage validates its own inputs
+and fails with a clear error if a required upstream artifact is missing.
+
+Stage modules are imported lazily so that listing stages or running early
+stages doesn't pay the import cost of heavy ML dependencies used by later
+ones.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from importlib import import_module
+from pathlib import Path
+
+# (stage number, name, module, output artifact). Order defines the pipeline.
+STAGES: list[tuple[int, str, str, str]] = [
+    (1, "ingest", "describeops.stages.s01_ingest", "media.json"),
+    (2, "shots", "describeops.stages.s02_shots", "shots.json"),
+    (3, "asr", "describeops.stages.s03_asr", "transcript.json"),
+    (4, "vad", "describeops.stages.s04_vad", "speech_map.json"),
+    (5, "gaps", "describeops.stages.s05_gaps", "gaps.json"),
+]
+
+_MAX_STAGE = STAGES[-1][0]
+
+
+def _run_stage(number: int, module_name: str, video_path: Path, run_dir: Path) -> None:
+    module = import_module(module_name)
+    if number == 1:
+        module.run(video_path, run_dir)
+    else:
+        module.run(run_dir)
+
+
+def run_pipeline(
+    video_path: str | Path,
+    from_stage: int = 1,
+    to_stage: int = _MAX_STAGE,
+    runs_root: str | Path = "runs",
+) -> Path:
+    """Run pipeline stages [from_stage, to_stage] over a video.
+
+    Returns the run directory the stage artifacts were written to.
+    """
+    if not 1 <= from_stage <= to_stage <= _MAX_STAGE:
+        raise ValueError(
+            f"invalid stage range {from_stage}..{to_stage}; "
+            f"stages are 1..{_MAX_STAGE}"
+        )
+
+    video_path = Path(video_path)
+    if not video_path.is_file():
+        raise FileNotFoundError(f"video not found: {video_path}")
+
+    run_dir = Path(runs_root) / video_path.stem
+
+    for number, name, module_name, artifact in STAGES:
+        if not from_stage <= number <= to_stage:
+            continue
+        print(f"[S{number} {name}] running...")
+        _run_stage(number, module_name, video_path, run_dir)
+        print(f"[S{number} {name}] wrote {run_dir / artifact}")
+
+    return run_dir
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="describeops")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    run_parser = subparsers.add_parser("run", help="run pipeline stages over a video")
+    run_parser.add_argument("video", help="path to the source video file")
+    run_parser.add_argument(
+        "--from-stage", type=int, default=1, help="first stage to run (default: 1)"
+    )
+    run_parser.add_argument(
+        "--to-stage",
+        type=int,
+        default=_MAX_STAGE,
+        help=f"last stage to run (default: {_MAX_STAGE})",
+    )
+    run_parser.add_argument(
+        "--runs-root",
+        default="runs",
+        help="directory holding per-video run directories (default: runs)",
+    )
+
+    args = parser.parse_args(argv)
+
+    try:
+        run_pipeline(
+            args.video,
+            from_stage=args.from_stage,
+            to_stage=args.to_stage,
+            runs_root=args.runs_root,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
