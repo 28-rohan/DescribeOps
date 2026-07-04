@@ -1,0 +1,108 @@
+"""Kokoro TTS wrapper — synthesis and duration measurement.
+
+Per plan §1: duration estimation must synthesize and measure, never
+estimate from character counts. S8 (drafts) and S9 (solve) call
+`measure_duration()` in their inner loop to size candidate descriptions
+against gap windows; S10 (tts render) calls `synthesize_to_file()` to
+render the final AD track.
+
+Requires the Kokoro-82M ONNX model files (not checked into the repo —
+~90MB/~27MB binaries). Download once into `.cache/kokoro/` (or point
+`model_path`/`voices_path` elsewhere)::
+
+    curl -L -o .cache/kokoro/kokoro-v1.0.int8.onnx \\
+        https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx
+    curl -L -o .cache/kokoro/voices-v1.0.bin \\
+        https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+
+No JSON schema here — this is a synthesis utility, not a pipeline stage.
+"""
+
+from __future__ import annotations
+
+import wave
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+_DEFAULT_MODEL_PATH = Path(".cache/kokoro/kokoro-v1.0.int8.onnx")
+_DEFAULT_VOICES_PATH = Path(".cache/kokoro/voices-v1.0.bin")
+_DEFAULT_VOICE = "af_heart"
+
+
+class TTSError(RuntimeError):
+    """Raised when Kokoro model files are missing or synthesis fails."""
+
+
+def _load_kokoro(model_path: Path, voices_path: Path) -> Any:
+    if not model_path.is_file() or not voices_path.is_file():
+        raise TTSError(
+            f"Kokoro model files not found at {model_path} / {voices_path}; "
+            "see describeops/audio/tts.py module docstring for download commands"
+        )
+    from kokoro_onnx import Kokoro
+
+    return Kokoro(str(model_path), str(voices_path))
+
+
+def _synthesize_samples(
+    text: str,
+    voice: str,
+    speed: float,
+    model_path: Path,
+    voices_path: Path,
+) -> tuple[np.ndarray, int]:
+    kokoro = _load_kokoro(model_path, voices_path)
+    samples, sample_rate = kokoro.create(text, voice=voice, speed=speed, lang="en-us")
+    return samples, sample_rate
+
+
+def measure_duration(
+    text: str,
+    voice: str = _DEFAULT_VOICE,
+    speed: float = 1.0,
+    model_path: str | Path = _DEFAULT_MODEL_PATH,
+    voices_path: str | Path = _DEFAULT_VOICES_PATH,
+) -> float:
+    """Synthesize `text` in memory and return its spoken duration in seconds.
+
+    No file is written — this is the cheap, repeated call the solver's
+    inner loop makes to check whether a draft fits a candidate gap.
+    """
+    samples, sample_rate = _synthesize_samples(
+        text, voice, speed, Path(model_path), Path(voices_path)
+    )
+    return len(samples) / sample_rate
+
+
+def synthesize_to_file(
+    text: str,
+    output_path: str | Path,
+    voice: str = _DEFAULT_VOICE,
+    speed: float = 1.0,
+    model_path: str | Path = _DEFAULT_MODEL_PATH,
+    voices_path: str | Path = _DEFAULT_VOICES_PATH,
+) -> float:
+    """Synthesize `text` and write it to `output_path` as 16-bit PCM WAV.
+
+    Returns the spoken duration in seconds (also derivable from the WAV
+    header, but returned directly for callers that just need the number).
+    """
+    samples, sample_rate = _synthesize_samples(
+        text, voice, speed, Path(model_path), Path(voices_path)
+    )
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    pcm16 = np.clip(samples, -1.0, 1.0)
+    pcm16 = (pcm16 * 32767.0).astype(np.int16)
+
+    with wave.open(str(output_path), "wb") as wav_file:
+        wav_file.setnchannels(1)
+        wav_file.setsampwidth(2)
+        wav_file.setframerate(sample_rate)
+        wav_file.writeframes(pcm16.tobytes())
+
+    return len(samples) / sample_rate
