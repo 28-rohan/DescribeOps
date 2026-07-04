@@ -30,6 +30,7 @@ STAGES: list[tuple[int, str, str, str]] = [
     (4, "vad", "describeops.stages.s04_vad", "speech_map.json"),
     (5, "gaps", "describeops.stages.s05_gaps", "gaps.json"),
     (6, "scenes", "describeops.stages.s06_scenes", "scenes.json"),
+    (7, "continuity", "describeops.stages.s07_continuity", "entities.json"),
 ]
 
 _MAX_STAGE = STAGES[-1][0]
@@ -43,6 +44,8 @@ def _run_stage(
     asr_model: str,
     scenes_backend: str,
     scenes_model: str | None,
+    continuity_backend: str,
+    continuity_model: str | None,
 ) -> None:
     module = import_module(module_name)
     if number == 1:
@@ -51,6 +54,8 @@ def _run_stage(
         module.run(run_dir, model_name=asr_model)
     elif number == 6:
         module.run(run_dir, backend=scenes_backend, model=scenes_model)
+    elif number == 7:
+        module.run(run_dir, backend=continuity_backend, model=continuity_model)
     else:
         module.run(run_dir)
 
@@ -63,6 +68,8 @@ def run_pipeline(
     asr_model: str = "medium",
     scenes_backend: str = "local",
     scenes_model: str | None = None,
+    continuity_backend: str = "local",
+    continuity_model: str | None = None,
 ) -> Path:
     """Run pipeline stages [from_stage, to_stage] over a video.
 
@@ -72,6 +79,10 @@ def run_pipeline(
         scenes_backend: "local" (default, Qwen2.5-VL), "claude", or "gemini"
             for S6 scene understanding (comparison arms; never the default).
         scenes_model: model name for S6; defaults per scenes_backend if not given.
+        continuity_backend: "local" (default), "claude", or "gemini" for S7
+            continuity resolution (comparison arms; never the default).
+        continuity_model: model name for S7; defaults per continuity_backend
+            if not given.
 
     Returns the run directory the stage artifacts were written to.
     """
@@ -92,7 +103,15 @@ def run_pipeline(
             continue
         print(f"[S{number} {name}] running...")
         _run_stage(
-            number, module_name, video_path, run_dir, asr_model, scenes_backend, scenes_model
+            number,
+            module_name,
+            video_path,
+            run_dir,
+            asr_model,
+            scenes_backend,
+            scenes_model,
+            continuity_backend,
+            continuity_model,
         )
         print(f"[S{number} {name}] wrote {run_dir / artifact}")
 
@@ -135,6 +154,17 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="model name for S6 scenes (default: per-backend default)",
     )
+    run_parser.add_argument(
+        "--continuity-backend",
+        default="local",
+        choices=["local", "claude", "gemini"],
+        help="LLM backend for S7 continuity (default: local)",
+    )
+    run_parser.add_argument(
+        "--continuity-model",
+        default=None,
+        help="model name for S7 continuity (default: per-backend default)",
+    )
 
     args = parser.parse_args(argv)
 
@@ -147,6 +177,8 @@ def main(argv: list[str] | None = None) -> int:
             asr_model=args.asr_model,
             scenes_backend=args.scenes_backend,
             scenes_model=args.scenes_model,
+            continuity_backend=args.continuity_backend,
+            continuity_model=args.continuity_model,
         )
     except (ValueError, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)

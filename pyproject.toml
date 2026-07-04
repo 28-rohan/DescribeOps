@@ -18,6 +18,7 @@ dependencies = [
     "qwen-vl-utils>=0.0.14",
     "google-genai>=2.10.0",
     "python-dotenv>=1.2.2",
+    "sentence-transformers>=5.6.0",
 ]
 
 [project.scripts]
