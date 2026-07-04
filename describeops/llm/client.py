@@ -1,15 +1,17 @@
 """LLM/VLM call client — cost, token, and latency logger.
 
-Per CLAUDE.md: all LLM/VLM calls must go through `complete()` here, which
-logs tokens, cost, latency, and stage name to SQLite. No raw model calls
-elsewhere — `agents/` must call this module, never the Anthropic SDK or a
-local model loader directly.
+Per CLAUDE.md: all LLM/VLM calls must go through `complete()` /
+`describe_image()` here, which log tokens, cost, latency, and stage name
+to SQLite. No raw model calls elsewhere — `agents/` and stage modules
+must call this module, never the Anthropic SDK or a local model loader
+directly.
 
-Default backend is "local" (self-hosted Qwen2.5-VL, free — cost is always
-logged as $0.0). "claude" is the optional comparison-arm backend for the
-golden eval set per plan §1 (Sonnet for drafting/vision, Haiku for
-compression) — callers must pass `backend="claude"` explicitly; it is
-never the default.
+Default backend is "local" (self-hosted Qwen2.5-VL-7B-Instruct, 4-bit,
+free — cost is always logged as $0.0). Loading a 7B model in 4-bit
+requires a CUDA GPU (plan §1 assumes Colab/your own GPU for this backend);
+"claude" is the optional comparison-arm backend for the golden eval set
+per plan §1 (Sonnet for drafting/vision, Haiku for compression) —
+callers must pass `backend="claude"` explicitly; it is never the default.
 
 SQLite schema (`llm_calls` table, one row per call), in the file at
 `db_path` (default `runs/llm_costs.sqlite3`, created if missing)::
@@ -33,7 +35,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-_DEFAULT_DB_PATH = Path("runs") / "llm_costs.sqlite3"
+DEFAULT_DB_PATH = Path("runs") / "llm_costs.sqlite3"
+DEFAULT_LOCAL_VLM_MODEL = "Qwen/Qwen2.5-VL-7B-Instruct"
+DEFAULT_CLAUDE_VISION_MODEL = "claude-sonnet-5"
 
 # USD per 1M tokens: (input, output). Only models this project actually
 # calls need an entry — per plan §1, Sonnet for drafting/vision, Haiku for
@@ -42,6 +46,10 @@ _CLAUDE_PRICING: dict[str, tuple[float, float]] = {
     "claude-sonnet-5": (3.00, 15.00),
     "claude-haiku-4-5": (1.00, 5.00),
 }
+
+# Lazily-loaded (model, processor) pairs, keyed by model name, so a 7B VLM
+# is loaded once per process rather than once per image.
+_LOCAL_VLM_CACHE: dict[str, tuple[Any, Any]] = {}
 
 
 class LLMClientError(RuntimeError):
@@ -114,7 +122,7 @@ def _log_call(
         )
 
 
-def get_calls(db_path: str | Path = _DEFAULT_DB_PATH) -> list[dict[str, Any]]:
+def get_calls(db_path: str | Path = DEFAULT_DB_PATH) -> list[dict[str, Any]]:
     """Read back logged calls, oldest first. Used by tests and cost analysis (W12)."""
     db_path = Path(db_path)
     if not db_path.is_file():
@@ -125,11 +133,69 @@ def get_calls(db_path: str | Path = _DEFAULT_DB_PATH) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-def _call_local(model: str, messages: list[dict[str, Any]], **kwargs: Any) -> tuple[str, int, int]:
-    raise NotImplementedError(
-        "local Qwen2.5-VL backend not implemented yet -- build this out in "
-        "llm/client.py when S6 scene understanding needs it (plan §1)."
+def _dispatch_and_log(
+    stage: str,
+    backend: str,
+    model: str,
+    db_path: Path,
+    call_fn: Any,
+) -> str:
+    start = time.monotonic()
+    text, prompt_tokens, completion_tokens = call_fn()
+    latency_sec = time.monotonic() - start
+
+    cost_usd = _estimate_cost(backend, model, prompt_tokens, completion_tokens)
+    _log_call(
+        db_path, stage, backend, model, prompt_tokens, completion_tokens, cost_usd, latency_sec
     )
+    return text
+
+
+def _load_local_vlm(model: str) -> tuple[Any, Any]:
+    if model not in _LOCAL_VLM_CACHE:
+        import torch
+        from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2_5_VLForConditionalGeneration
+
+        quant_config = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch.float16)
+        vlm = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+            model, quantization_config=quant_config, device_map="auto"
+        )
+        processor = AutoProcessor.from_pretrained(model)
+        _LOCAL_VLM_CACHE[model] = (vlm, processor)
+    return _LOCAL_VLM_CACHE[model]
+
+
+def _call_local(model: str, messages: list[dict[str, Any]], **kwargs: Any) -> tuple[str, int, int]:
+    vlm, processor = _load_local_vlm(model)
+
+    text_prompt = processor.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True
+    )
+
+    from qwen_vl_utils import process_vision_info
+
+    image_inputs, video_inputs = process_vision_info(messages)
+    inputs = processor(
+        text=[text_prompt],
+        images=image_inputs,
+        videos=video_inputs,
+        padding=True,
+        return_tensors="pt",
+    )
+    inputs = inputs.to(vlm.device)
+
+    max_new_tokens = kwargs.get("max_tokens", 1024)
+    generated_ids = vlm.generate(**inputs, max_new_tokens=max_new_tokens)
+    generated_ids_trimmed = [
+        out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)
+    ]
+    output_text = processor.batch_decode(
+        generated_ids_trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False
+    )[0]
+
+    prompt_tokens = int(inputs.input_ids.shape[1])
+    completion_tokens = int(generated_ids_trimmed[0].shape[0])
+    return output_text, prompt_tokens, completion_tokens
 
 
 def _call_claude(
@@ -150,13 +216,13 @@ def complete(
     model: str,
     messages: list[dict[str, Any]],
     backend: str = "local",
-    db_path: str | Path = _DEFAULT_DB_PATH,
+    db_path: str | Path = DEFAULT_DB_PATH,
     **kwargs: Any,
 ) -> str:
-    """Make one LLM/VLM call, logging tokens/cost/latency/stage to SQLite.
+    """Make one text-only LLM call, logging tokens/cost/latency/stage to SQLite.
 
     Args:
-        stage: the calling pipeline stage or agent, e.g. "s06_scenes".
+        stage: the calling pipeline stage or agent, e.g. "s08_drafts".
         model: model name (backend-specific).
         messages: Anthropic-style message list (`[{"role": ..., "content": ...}]`).
         backend: "local" (default, self-hosted Qwen2.5-VL, $0 cost) or
@@ -169,18 +235,90 @@ def complete(
     """
     db_path = Path(db_path)
 
-    start = time.monotonic()
     if backend == "local":
-        text, prompt_tokens, completion_tokens = _call_local(model, messages, **kwargs)
+        call_fn = lambda: _call_local(model, messages, **kwargs)  # noqa: E731
     elif backend == "claude":
-        text, prompt_tokens, completion_tokens = _call_claude(model, messages, **kwargs)
+        call_fn = lambda: _call_claude(model, messages, **kwargs)  # noqa: E731
     else:
         raise LLMClientError(f"unknown backend {backend!r}; expected 'local' or 'claude'")
-    latency_sec = time.monotonic() - start
 
-    cost_usd = _estimate_cost(backend, model, prompt_tokens, completion_tokens)
-    _log_call(
-        db_path, stage, backend, model, prompt_tokens, completion_tokens, cost_usd, latency_sec
-    )
+    return _dispatch_and_log(stage, backend, model, db_path, call_fn)
 
-    return text
+
+def _guess_media_type(image_path: Path) -> str:
+    suffix = image_path.suffix.lower()
+    return {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+    }.get(suffix, "image/jpeg")
+
+
+def describe_image(
+    stage: str,
+    model: str,
+    image_path: str | Path,
+    prompt: str,
+    backend: str = "local",
+    max_tokens: int = 1024,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> str:
+    """Make one image+text (vision) LLM/VLM call, logging to SQLite.
+
+    Builds the backend-appropriate message shape internally (Qwen2.5-VL's
+    chat-template format for "local", Anthropic content blocks for
+    "claude") so callers never touch backend-specific message schemas.
+
+    Args:
+        stage: the calling pipeline stage, e.g. "s06_scenes".
+        model: model name (backend-specific).
+        image_path: path to the keyframe image.
+        prompt: the text instruction accompanying the image.
+        backend: "local" (default, self-hosted Qwen2.5-VL) or "claude"
+            (optional comparison arm; must be requested explicitly).
+        max_tokens: max tokens to generate.
+        db_path: SQLite file to log to (default `runs/llm_costs.sqlite3`).
+
+    Returns:
+        The model's text response.
+    """
+    db_path = Path(db_path)
+    image_path = Path(image_path)
+
+    if backend == "local":
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "image": str(image_path)},
+                    {"type": "text", "text": prompt},
+                ],
+            }
+        ]
+        call_fn = lambda: _call_local(model, messages, max_tokens=max_tokens)  # noqa: E731
+    elif backend == "claude":
+        import base64
+
+        image_b64 = base64.standard_b64encode(image_path.read_bytes()).decode("utf-8")
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": _guess_media_type(image_path),
+                            "data": image_b64,
+                        },
+                    },
+                    {"type": "text", "text": prompt},
+                ],
+            }
+        ]
+        call_fn = lambda: _call_claude(model, messages, max_tokens=max_tokens)  # noqa: E731
+    else:
+        raise LLMClientError(f"unknown backend {backend!r}; expected 'local' or 'claude'")
+
+    return _dispatch_and_log(stage, backend, model, db_path, call_fn)

@@ -1,5 +1,7 @@
 import anthropic
 import pytest
+import qwen_vl_utils
+import torch
 
 from describeops.llm import client as llm_client
 
@@ -86,16 +88,118 @@ def test_complete_unknown_model_pricing_raises(tmp_path, monkeypatch):
         )
 
 
-def test_complete_local_backend_not_implemented(tmp_path):
+class _FakeInputs(dict):
+    """Mimics transformers' BatchFeature: dict-like (for **inputs) with
+    attribute access (for inputs.input_ids)."""
+
+    def __init__(self, input_ids):
+        super().__init__(input_ids=input_ids)
+        self.input_ids = input_ids
+
+    def to(self, device):
+        return self
+
+
+class _FakeProcessor:
+    def __init__(self, prompt_len=5):
+        self._prompt_len = prompt_len
+
+    def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=True):
+        return "FAKE_PROMPT"
+
+    def __call__(self, text, images, videos, padding=True, return_tensors="pt"):
+        return _FakeInputs(torch.arange(self._prompt_len).unsqueeze(0))
+
+    def batch_decode(self, ids_list, skip_special_tokens=True, clean_up_tokenization_spaces=False):
+        return [self._decoded_text]
+
+
+class _FakeVLM:
+    device = "cpu"
+
+    def __init__(self, new_tokens=3):
+        self._new_tokens = new_tokens
+
+    def generate(self, **inputs):
+        prompt_len = inputs["input_ids"].shape[1]
+        total_len = prompt_len + self._new_tokens
+        return torch.arange(total_len).unsqueeze(0)
+
+
+def _patch_local_vlm(monkeypatch, decoded_text="a fake local description", prompt_len=5, new_tokens=3):
+    fake_processor = _FakeProcessor(prompt_len=prompt_len)
+    fake_processor._decoded_text = decoded_text
+    fake_vlm = _FakeVLM(new_tokens=new_tokens)
+    monkeypatch.setattr(llm_client, "_load_local_vlm", lambda model: (fake_vlm, fake_processor))
+    monkeypatch.setattr(qwen_vl_utils, "process_vision_info", lambda messages: ([], []))
+
+
+def test_complete_local_backend_logs_call(tmp_path, monkeypatch):
+    _patch_local_vlm(monkeypatch, decoded_text="a local description", prompt_len=10, new_tokens=4)
     db_path = tmp_path / "costs.sqlite3"
-    with pytest.raises(NotImplementedError):
-        llm_client.complete(
-            stage="s06_scenes",
-            model="qwen2.5-vl-7b-instruct",
-            messages=[{"role": "user", "content": "hi"}],
-            backend="local",
-            db_path=db_path,
-        )
+
+    result = llm_client.complete(
+        stage="s06_scenes",
+        model="Qwen/Qwen2.5-VL-7B-Instruct",
+        messages=[{"role": "user", "content": "hi"}],
+        backend="local",
+        db_path=db_path,
+    )
+
+    assert result == "a local description"
+
+    calls = llm_client.get_calls(db_path)
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["backend"] == "local"
+    assert call["prompt_tokens"] == 10
+    assert call["completion_tokens"] == 4
+    assert call["cost_usd"] == 0.0
+
+
+def test_describe_image_local_backend(tmp_path, monkeypatch):
+    _patch_local_vlm(monkeypatch, decoded_text='{"setting": "a room"}')
+    db_path = tmp_path / "costs.sqlite3"
+    image_path = tmp_path / "frame.jpg"
+    image_path.write_bytes(b"fake jpeg bytes")
+
+    result = llm_client.describe_image(
+        stage="s06_scenes",
+        model="Qwen/Qwen2.5-VL-7B-Instruct",
+        image_path=image_path,
+        prompt="describe this frame as JSON",
+        backend="local",
+        db_path=db_path,
+    )
+
+    assert result == '{"setting": "a room"}'
+    calls = llm_client.get_calls(db_path)
+    assert calls[0]["backend"] == "local"
+
+
+def test_describe_image_claude_backend(tmp_path, monkeypatch):
+    fake_client = _patch_anthropic(
+        monkeypatch, text='{"setting": "outdoors"}', input_tokens=800, output_tokens=50
+    )
+    db_path = tmp_path / "costs.sqlite3"
+    image_path = tmp_path / "frame.png"
+    image_path.write_bytes(b"fake png bytes")
+
+    result = llm_client.describe_image(
+        stage="s06_scenes",
+        model="claude-sonnet-5",
+        image_path=image_path,
+        prompt="describe this frame as JSON",
+        backend="claude",
+        db_path=db_path,
+    )
+
+    assert result == '{"setting": "outdoors"}'
+    sent_kwargs = fake_client.messages.calls[0]
+    content_blocks = sent_kwargs["messages"][0]["content"]
+    assert content_blocks[0]["type"] == "image"
+    assert content_blocks[0]["source"]["media_type"] == "image/png"
+    assert content_blocks[1] == {"type": "text", "text": "describe this frame as JSON"}
 
 
 def test_complete_unknown_backend_raises(tmp_path):
