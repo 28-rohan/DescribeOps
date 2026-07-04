@@ -34,10 +34,14 @@ STAGES: list[tuple[int, str, str, str]] = [
 _MAX_STAGE = STAGES[-1][0]
 
 
-def _run_stage(number: int, module_name: str, video_path: Path, run_dir: Path) -> None:
+def _run_stage(
+    number: int, module_name: str, video_path: Path, run_dir: Path, asr_model: str
+) -> None:
     module = import_module(module_name)
     if number == 1:
         module.run(video_path, run_dir)
+    elif number == 3:
+        module.run(run_dir, model_name=asr_model)
     else:
         module.run(run_dir)
 
@@ -47,8 +51,13 @@ def run_pipeline(
     from_stage: int = 1,
     to_stage: int = _MAX_STAGE,
     runs_root: str | Path = "runs",
+    asr_model: str = "medium",
 ) -> Path:
     """Run pipeline stages [from_stage, to_stage] over a video.
+
+    Args:
+        asr_model: WhisperX model name for S3 (default "medium" per plan §1;
+            CI uses a smaller model for speed).
 
     Returns the run directory the stage artifacts were written to.
     """
@@ -68,7 +77,7 @@ def run_pipeline(
         if not from_stage <= number <= to_stage:
             continue
         print(f"[S{number} {name}] running...")
-        _run_stage(number, module_name, video_path, run_dir)
+        _run_stage(number, module_name, video_path, run_dir, asr_model)
         print(f"[S{number} {name}] wrote {run_dir / artifact}")
 
     return run_dir
@@ -94,6 +103,11 @@ def main(argv: list[str] | None = None) -> int:
         default="runs",
         help="directory holding per-video run directories (default: runs)",
     )
+    run_parser.add_argument(
+        "--asr-model",
+        default="medium",
+        help="WhisperX model name for S3 asr (default: medium)",
+    )
 
     args = parser.parse_args(argv)
 
@@ -103,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
             from_stage=args.from_stage,
             to_stage=args.to_stage,
             runs_root=args.runs_root,
+            asr_model=args.asr_model,
         )
     except (ValueError, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
