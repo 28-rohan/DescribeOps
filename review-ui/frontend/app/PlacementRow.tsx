@@ -44,6 +44,11 @@ export default function PlacementRow({
         {formatTime(placement.start)}–{formatTime(placement.start + placement.duration)}
         <br />
         <span
+          title={
+            placement.gap_class === "clear"
+              ? "Placed in a silent gap"
+              : "Placed under background music"
+          }
           className={
             placement.gap_class === "clear"
               ? "text-emerald-600 dark:text-emerald-400"
@@ -91,6 +96,7 @@ export default function PlacementRow({
             <button
               disabled={submitting}
               onClick={() => act("accept")}
+              title="Keep this description exactly as written"
               className={`rounded px-3 py-1 text-sm ${
                 currentAction === "accept"
                   ? "bg-emerald-600 text-white"
@@ -105,6 +111,7 @@ export default function PlacementRow({
                 setDraftText(displayText);
                 setEditing(true);
               }}
+              title="Rewrite the wording, keeping the same timing"
               className={`rounded px-3 py-1 text-sm ${
                 currentAction === "edit"
                   ? "bg-blue-600 text-white"
@@ -116,6 +123,7 @@ export default function PlacementRow({
             <button
               disabled={submitting}
               onClick={() => act("reject")}
+              title="Mark this description as unusable"
               className={`rounded px-3 py-1 text-sm ${
                 currentAction === "reject"
                   ? "bg-red-600 text-white"

@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 _BACKEND_MAIN = Path(__file__).parent.parent / "review-ui" / "backend" / "main.py"
 
 
-def _load_app_module(runs_root: Path):
+def _load_app_module(runs_root: Path, upload_dir: Path | None = None):
     spec = importlib.util.spec_from_file_location("review_ui_backend_main", _BACKEND_MAIN)
     module = importlib.util.module_from_spec(spec)
     # pydantic/FastAPI resolve `from __future__ import annotations` string
@@ -18,6 +18,7 @@ def _load_app_module(runs_root: Path):
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     module.RUNS_ROOT = runs_root
+    module.UPLOAD_DIR = upload_dir if upload_dir is not None else runs_root.parent / "uploads"
     return module
 
 
@@ -172,3 +173,137 @@ def test_get_placements_has_audio_true_when_ad_audio_json_present(client, run_di
 
     audio_response = client.get("/api/runs/demo_video/audio/0")
     assert audio_response.status_code == 200
+
+
+# --- upload + background pipeline job ---
+
+
+class _FakeProcess:
+    """Stands in for subprocess.Popen: fixed stdout lines, a returncode."""
+
+    def __init__(self, lines: list[str], returncode: int = 0):
+        self.stdout = iter(lines)
+        self.returncode = returncode
+        self._waited = False
+
+    def wait(self):
+        self._waited = True
+        return self.returncode
+
+
+def test_parse_progress_tracks_current_and_completed_stages():
+    module = _load_app_module(Path("unused"))
+    log = (
+        "[S1 ingest] running...\n"
+        "[S1 ingest] wrote runs/demo/media.json\n"
+        "[S2 shots] running...\n"
+        "[S2 shots] wrote runs/demo/shots.json\n"
+        "[S3 asr] running...\n"
+    )
+    current, completed = module._parse_progress(log)
+    assert current == 3
+    assert completed == [1, 2]
+
+
+def test_parse_progress_no_stages_yet():
+    module = _load_app_module(Path("unused"))
+    current, completed = module._parse_progress("")
+    assert current is None
+    assert completed == []
+
+
+def test_run_pipeline_job_success_updates_status_and_writes_log(tmp_path, monkeypatch):
+    module = _load_app_module(tmp_path, tmp_path / "uploads")
+    module.UPLOAD_DIR.mkdir()
+    job_id = "job-1"
+    log_path = module.UPLOAD_DIR / f"{job_id}.log"
+    module._jobs[job_id] = {"video_id": "demo", "status": "running", "log_path": str(log_path)}
+
+    fake_lines = ["[S1 ingest] running...\n", "[S1 ingest] wrote x\n"]
+    monkeypatch.setattr(module, "_launch", lambda cmd: _FakeProcess(fake_lines, returncode=0))
+
+    module.run_pipeline_job(job_id, tmp_path / "demo.mp4")
+
+    assert module._jobs[job_id]["status"] == "done"
+    assert log_path.read_text() == "".join(fake_lines)
+
+
+def test_run_pipeline_job_failure_marks_job_failed(tmp_path, monkeypatch):
+    module = _load_app_module(tmp_path, tmp_path / "uploads")
+    module.UPLOAD_DIR.mkdir()
+    job_id = "job-2"
+    log_path = module.UPLOAD_DIR / f"{job_id}.log"
+    module._jobs[job_id] = {"video_id": "demo", "status": "running", "log_path": str(log_path)}
+
+    monkeypatch.setattr(module, "_launch", lambda cmd: _FakeProcess(["boom\n"], returncode=1))
+
+    module.run_pipeline_job(job_id, tmp_path / "demo.mp4")
+
+    assert module._jobs[job_id]["status"] == "failed"
+
+
+@pytest.fixture
+def upload_client(tmp_path, monkeypatch):
+    runs_root = tmp_path / "runs"
+    runs_root.mkdir()
+    module = _load_app_module(runs_root, tmp_path / "uploads")
+
+    def fake_launch(cmd):
+        return _FakeProcess(
+            ["[S1 ingest] running...\n", "[S1 ingest] wrote runs/demo/media.json\n"], returncode=0
+        )
+
+    monkeypatch.setattr(module, "_launch", fake_launch)
+    return TestClient(module.app), module
+
+
+def test_upload_rejects_unsupported_file_type(upload_client):
+    client, _module = upload_client
+    response = client.post(
+        "/api/upload", files={"file": ("notes.txt", b"hello", "text/plain")}
+    )
+    assert response.status_code == 400
+
+
+def test_upload_saves_file_and_starts_job(upload_client):
+    client, module = upload_client
+    response = client.post(
+        "/api/upload", files={"file": ("my_clip.mp4", b"fake video bytes", "video/mp4")}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["video_id"] == "my_clip"
+    assert "job_id" in body
+
+    saved_path = module.UPLOAD_DIR / "my_clip.mp4"
+    assert saved_path.read_bytes() == b"fake video bytes"
+
+
+def test_get_job_unknown_id_404s(upload_client):
+    client, _module = upload_client
+    response = client.get("/api/jobs/does-not-exist")
+    assert response.status_code == 404
+
+
+def test_get_job_reports_status_after_completion(upload_client):
+    client, module = upload_client
+    job_id = client.post(
+        "/api/upload", files={"file": ("clip.mp4", b"bytes", "video/mp4")}
+    ).json()["job_id"]
+
+    # background thread runs the fake (synchronous, instant) job; give it
+    # a moment to finish rather than asserting on an inherent race
+    import time
+
+    for _ in range(50):
+        if module._jobs[job_id]["status"] != "running":
+            break
+        time.sleep(0.01)
+
+    response = client.get(f"/api/jobs/{job_id}")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "done"
+    assert body["video_id"] == "clip"
+    assert body["current_stage"] is None
+    assert 1 in body["completed_stages"]

@@ -53,3 +53,49 @@ export async function submitReview(
 export function audioUrl(videoId: string, shotIndex: number): string {
   return `${API_BASE}/api/runs/${videoId}/audio/${shotIndex}`;
 }
+
+// The pipeline stages a video passes through on its way to placements
+// (S10 render + S11 mux aren't run by the upload flow -- see backend
+// main.py's module docstring -- so audio playback isn't available for
+// a freshly-uploaded video until someone runs those stages separately).
+export const PIPELINE_STAGES = [
+  { num: 1, name: "ingest" },
+  { num: 2, name: "shots" },
+  { num: 3, name: "asr" },
+  { num: 4, name: "vad" },
+  { num: 5, name: "gaps" },
+  { num: 6, name: "scenes" },
+  { num: 7, name: "continuity" },
+  { num: 8, name: "drafts" },
+  { num: 9, name: "solve" },
+] as const;
+
+export type UploadResponse = {
+  job_id: string;
+  video_id: string;
+};
+
+export type JobStatus = {
+  video_id: string;
+  status: "running" | "done" | "failed";
+  current_stage: number | null;
+  completed_stages: number[];
+  log_tail: string;
+};
+
+export async function uploadVideo(file: File): Promise<UploadResponse> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${API_BASE}/api/upload`, { method: "POST", body: form });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.detail ?? `upload failed: ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function getJob(jobId: string): Promise<JobStatus> {
+  const res = await fetch(`${API_BASE}/api/jobs/${jobId}`);
+  if (!res.ok) throw new Error(`failed to load job status: ${res.status}`);
+  return res.json();
+}
