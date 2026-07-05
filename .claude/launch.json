@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "review-ui-backend",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "uvicorn", "main:app", "--reload", "--app-dir", "review-ui/backend", "--port", "8000"],
+      "port": 8000
+    },
+    {
+      "name": "review-ui-frontend",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "review-ui/frontend", "run", "dev"],
+      "port": 3000
+    }
+  ]
+}
