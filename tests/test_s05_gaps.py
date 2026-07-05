@@ -79,6 +79,18 @@ def run_dir_with_speech_map(tmp_path):
         ],
     }
     (run_dir / "speech_map.json").write_text(json.dumps(speech_map))
+
+    transcript = {
+        "video_id": media["video_id"],
+        "source_path": media["source_path"],
+        "audio_path": media["audio_path"],
+        "language": "en",
+        "model": "test",
+        "segments": [],
+        "words": [],
+        "captions_path": None,
+    }
+    (run_dir / "transcript.json").write_text(json.dumps(transcript))
     return run_dir
 
 
@@ -128,6 +140,45 @@ def test_classify_label_mapping(label, expected_class):
 def test_gaps_missing_speech_map_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         s05_gaps.run(tmp_path / "run")
+
+
+def test_gaps_missing_transcript_raises(run_dir_with_speech_map):
+    (run_dir_with_speech_map / "transcript.json").unlink()
+    with pytest.raises(FileNotFoundError):
+        s05_gaps.run(run_dir_with_speech_map)
+
+
+def test_union_regions_merges_overlapping():
+    merged = s05_gaps._union_regions(
+        [{"start": 1.0, "end": 2.0}, {"start": 1.5, "end": 3.0}, {"start": 5.0, "end": 6.0}]
+    )
+    assert merged == [{"start": 1.0, "end": 3.0}, {"start": 5.0, "end": 6.0}]
+
+
+def test_union_regions_merges_touching():
+    merged = s05_gaps._union_regions([{"start": 1.0, "end": 2.0}, {"start": 2.0, "end": 3.0}])
+    assert merged == [{"start": 1.0, "end": 3.0}]
+
+
+def test_asr_word_missed_by_vad_still_blocks_a_gap(run_dir_with_speech_map, monkeypatch):
+    # VAD (speech_map) found nothing in [4, 5]; ASR transcribed a word there
+    # anyway (the real-world failure mode this fix targets: a brief line
+    # buried in loud audio that Silero VAD misses but WhisperX catches).
+    transcript_path = run_dir_with_speech_map / "transcript.json"
+    transcript = json.loads(transcript_path.read_text())
+    transcript["words"] = [{"word": "hey", "start": 4.2, "end": 4.6, "score": 0.9}]
+    transcript_path.write_text(json.dumps(transcript))
+
+    # the [3, 4.2] slice of the old gap no longer survives padding/the 1.2s
+    # minimum (0.9s usable), so only 2 gaps remain overall -> 2 classifier calls
+    _patch_transformers(monkeypatch, labels=["Music", "Footsteps"])
+
+    result = s05_gaps.run(run_dir_with_speech_map)
+
+    # the (3, 9.5) gap must now split around the missed word at [4.2, 4.6]
+    starts_ends = [(round(g["start"], 2), round(g["end"], 2)) for g in result["gaps"]]
+    assert (0.15, 1.85) in starts_ends  # untouched by the ASR word
+    assert not any(start < 4.4 < end for start, end in starts_ends)  # word itself never in a gap
 
 
 def test_gaps_is_rerunnable(run_dir_with_speech_map, monkeypatch):

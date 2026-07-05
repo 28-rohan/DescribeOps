@@ -1,12 +1,27 @@
 """S5 — gaps.
 
-Reads S4's `speech_map.json`, takes the complement of the speech regions
-within `[0, duration_sec]` as candidate AD windows, pads each raw gap
-inward by 150ms on each side, drops anything left shorter than 1.2s
-usable, and classifies the remainder with an AST (Audio Spectrogram
-Transformer) audio classifier as `clear`, `occupied`, or `music`.
+Reads S4's `speech_map.json` and S3's `transcript.json`, unions VAD's
+speech regions with ASR's per-word timestamps (either signal marks a
+span as speech), takes the complement within `[0, duration_sec]` as
+candidate AD windows, pads each raw gap inward by 150ms on each side,
+drops anything left shorter than 1.2s usable, and classifies the
+remainder with an AST (Audio Spectrogram Transformer) audio classifier
+as `clear`, `occupied`, or `music`.
 
-Input: `run_dir/speech_map.json`, as written by `s04_vad.run`.
+The union matters in practice: Silero VAD can miss a brief line buried
+in loud non-speech audio (observed on a real clip -- a shouted line
+under action-scene music scored 0.0 speech probability at every frame)
+that WhisperX's ASR transcribes correctly. Relying on VAD alone would
+let the solver place a description right over that missed line,
+violating the "never overlap speech" hard constraint silently, since
+S12's timing-violations check also reads speech_map.json and would be
+blind to the same miss. ASR can equally miss non-lexical speech (a
+grunt/scream with no words) that VAD catches, which is why VAD isn't
+just replaced with ASR-derived regions -- both signals protect a
+region no upstream stage can safely guarantee to be non-speech.
+
+Input: `run_dir/speech_map.json` (S4 vad) and `run_dir/transcript.json`
+(S3 asr).
 
 Output JSON (`gaps.json`), all timestamps float seconds from video start::
 
@@ -89,6 +104,18 @@ class GapExtractionError(RuntimeError):
     """Raised when gap extraction can't proceed (e.g. no speech map)."""
 
 
+def _union_regions(regions: list[dict[str, float]]) -> list[dict[str, float]]:
+    """Merge overlapping/touching regions from combined VAD+ASR sources."""
+    sorted_regions = sorted(regions, key=lambda r: r["start"])
+    merged: list[dict[str, float]] = []
+    for region in sorted_regions:
+        if merged and region["start"] <= merged[-1]["end"]:
+            merged[-1]["end"] = max(merged[-1]["end"], region["end"])
+        else:
+            merged.append(dict(region))
+    return merged
+
+
 def _complement_regions(
     speech_regions: list[dict[str, float]], duration_sec: float
 ) -> list[tuple[float, float]]:
@@ -141,7 +168,8 @@ def run(run_dir: str | Path) -> dict[str, Any]:
     """Extract and classify candidate AD gaps from the speech map.
 
     Args:
-        run_dir: run directory containing `speech_map.json` (from S4 vad).
+        run_dir: run directory containing `speech_map.json` (from S4 vad)
+            and `transcript.json` (from S3 asr).
 
     Returns:
         The gaps.json dict (also written to `run_dir/gaps.json`).
@@ -152,14 +180,22 @@ def run(run_dir: str | Path) -> dict[str, Any]:
         raise FileNotFoundError(
             f"speech_map.json not found in {run_dir}; run S4 vad first"
         )
+    transcript_path = run_dir / "transcript.json"
+    if not transcript_path.is_file():
+        raise FileNotFoundError(
+            f"transcript.json not found in {run_dir}; run S3 asr first"
+        )
 
     speech_map = json.loads(speech_map_path.read_text())
+    transcript = json.loads(transcript_path.read_text())
     audio_path = Path(speech_map["audio_path"])
     if not audio_path.is_file():
         raise FileNotFoundError(f"audio file not found: {audio_path}")
 
     duration_sec = speech_map["duration_sec"]
-    raw_gaps = _complement_regions(speech_map["speech_regions"], duration_sec)
+    word_regions = [{"start": w["start"], "end": w["end"]} for w in transcript["words"]]
+    speech_regions = _union_regions(speech_map["speech_regions"] + word_regions)
+    raw_gaps = _complement_regions(speech_regions, duration_sec)
     usable_gaps = _pad_and_filter(raw_gaps)
 
     samples = load_pcm16_mono(audio_path)
