@@ -31,9 +31,14 @@ STAGES: list[tuple[int, str, str, str]] = [
     (5, "gaps", "describeops.stages.s05_gaps", "gaps.json"),
     (6, "scenes", "describeops.stages.s06_scenes", "scenes.json"),
     (7, "continuity", "describeops.stages.s07_continuity", "entities.json"),
+    (8, "drafts", "describeops.stages.s08_drafts", "drafts.json"),
 ]
 
 _MAX_STAGE = STAGES[-1][0]
+
+# Stage numbers whose stage.run() takes backend=/model= (all LLM/VLM-calling
+# stages), keyed to the STAGES name used for their CLI flags/dict entries.
+_LLM_STAGE_NAMES: dict[int, str] = {6: "scenes", 7: "continuity", 8: "drafts"}
 
 
 def _run_stage(
@@ -42,20 +47,16 @@ def _run_stage(
     video_path: Path,
     run_dir: Path,
     asr_model: str,
-    scenes_backend: str,
-    scenes_model: str | None,
-    continuity_backend: str,
-    continuity_model: str | None,
+    llm_backends: dict[str, tuple[str, str | None]],
 ) -> None:
     module = import_module(module_name)
     if number == 1:
         module.run(video_path, run_dir)
     elif number == 3:
         module.run(run_dir, model_name=asr_model)
-    elif number == 6:
-        module.run(run_dir, backend=scenes_backend, model=scenes_model)
-    elif number == 7:
-        module.run(run_dir, backend=continuity_backend, model=continuity_model)
+    elif number in _LLM_STAGE_NAMES:
+        backend, model = llm_backends[_LLM_STAGE_NAMES[number]]
+        module.run(run_dir, backend=backend, model=model)
     else:
         module.run(run_dir)
 
@@ -70,6 +71,8 @@ def run_pipeline(
     scenes_model: str | None = None,
     continuity_backend: str = "local",
     continuity_model: str | None = None,
+    drafts_backend: str = "local",
+    drafts_model: str | None = None,
 ) -> Path:
     """Run pipeline stages [from_stage, to_stage] over a video.
 
@@ -83,6 +86,9 @@ def run_pipeline(
             continuity resolution (comparison arms; never the default).
         continuity_model: model name for S7; defaults per continuity_backend
             if not given.
+        drafts_backend: "local" (default), "claude", or "gemini" for S8
+            draft generation (comparison arms; never the default).
+        drafts_model: model name for S8; defaults per drafts_backend if not given.
 
     Returns the run directory the stage artifacts were written to.
     """
@@ -98,21 +104,17 @@ def run_pipeline(
 
     run_dir = Path(runs_root) / video_path.stem
 
+    llm_backends: dict[str, tuple[str, str | None]] = {
+        "scenes": (scenes_backend, scenes_model),
+        "continuity": (continuity_backend, continuity_model),
+        "drafts": (drafts_backend, drafts_model),
+    }
+
     for number, name, module_name, artifact in STAGES:
         if not from_stage <= number <= to_stage:
             continue
         print(f"[S{number} {name}] running...")
-        _run_stage(
-            number,
-            module_name,
-            video_path,
-            run_dir,
-            asr_model,
-            scenes_backend,
-            scenes_model,
-            continuity_backend,
-            continuity_model,
-        )
+        _run_stage(number, module_name, video_path, run_dir, asr_model, llm_backends)
         print(f"[S{number} {name}] wrote {run_dir / artifact}")
 
     return run_dir
@@ -165,6 +167,17 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="model name for S7 continuity (default: per-backend default)",
     )
+    run_parser.add_argument(
+        "--drafts-backend",
+        default="local",
+        choices=["local", "claude", "gemini"],
+        help="LLM backend for S8 drafts (default: local)",
+    )
+    run_parser.add_argument(
+        "--drafts-model",
+        default=None,
+        help="model name for S8 drafts (default: per-backend default)",
+    )
 
     args = parser.parse_args(argv)
 
@@ -179,6 +192,8 @@ def main(argv: list[str] | None = None) -> int:
             scenes_model=args.scenes_model,
             continuity_backend=args.continuity_backend,
             continuity_model=args.continuity_model,
+            drafts_backend=args.drafts_backend,
+            drafts_model=args.drafts_model,
         )
     except (ValueError, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
