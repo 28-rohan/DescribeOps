@@ -34,6 +34,7 @@ STAGES: list[tuple[int, str, str, str]] = [
     (8, "drafts", "describeops.stages.s08_drafts", "drafts.json"),
     (9, "solve", "describeops.stages.s09_solve", "schedule.json"),
     (10, "tts", "describeops.stages.s10_tts", "ad_audio.json"),
+    (11, "mux", "describeops.stages.s11_mux", "output.mp4"),
 ]
 
 _MAX_STAGE = STAGES[-1][0]

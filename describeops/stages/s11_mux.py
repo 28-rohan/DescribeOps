@@ -1,0 +1,147 @@
+"""S11 — mux.
+
+Reads S10's `ad_audio.json` and muxes the original video with a second,
+audio-description audio stream (original audio + narration clips
+overlaid at their placed start times, via ffmpeg's `adelay`/`amix`) and
+S3's `captions.srt`, producing a single playable `output.mp4` — plan §2
+calls this "the demo milestone."
+
+The output carries **two audio streams**, matching how real AD delivery
+works (a viewer picks a track in their player): stream 0 is the original
+program audio, untouched; stream 1 is the AD-mixed track (original audio
+plus narration). Both are safe to combine without ducking or volume
+normalization, because S9's solver placed every clip in a non-speech gap
+by construction — they were never designed to play simultaneously with
+dialogue.
+
+Input: `run_dir/ad_audio.json`, as written by `s10_tts.run`, plus
+`run_dir/captions.srt` (from S3), if present.
+
+Output JSON (`mux.json`)::
+
+    {
+        "video_id": str,
+        "source_path": str,
+        "output_path": str,
+        "captions_path": str | null,   # null if captions.srt wasn't found
+        "num_ad_clips": int,
+        "has_ad_track": bool,           # false if there were no clips to overlay
+        "ffmpeg_command": [str, ...]
+    }
+
+If there are no AD clips at all (every draft was dropped), the output
+still gets produced -- original video + audio + captions, just without
+a second AD audio stream (nothing to overlay).
+
+Re-running `run()` overwrites output.mp4 and mux.json in place -- this
+stage is idempotent and safe to re-run via `describeops run
+--from-stage 11`.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+
+class MuxError(RuntimeError):
+    """Raised when the ffmpeg mux command fails."""
+
+
+def _build_ffmpeg_command(
+    source_path: Path,
+    clips: list[dict[str, Any]],
+    captions_path: Path | None,
+    output_path: Path,
+) -> list[str]:
+    cmd = ["ffmpeg", "-y", "-i", str(source_path)]
+
+    for clip in clips:
+        cmd += ["-i", clip["audio_path"]]
+
+    captions_input_index: int | None = None
+    if captions_path is not None:
+        captions_input_index = 1 + len(clips)
+        cmd += ["-i", str(captions_path)]
+
+    if clips:
+        filter_parts = []
+        clip_labels = []
+        for i, clip in enumerate(clips):
+            start_ms = round(clip["start"] * 1000)
+            label = f"clip{i}"
+            input_index = i + 1
+            filter_parts.append(f"[{input_index}:a]adelay={start_ms}:all=1[{label}]")
+            clip_labels.append(f"[{label}]")
+        filter_parts.append(
+            f"{''.join(clip_labels)}amix=inputs={len(clips)}:duration=longest:normalize=0[narration]"
+        )
+        filter_parts.append("[0:a][narration]amix=inputs=2:duration=first:normalize=0[ad_audio]")
+        cmd += ["-filter_complex", ";".join(filter_parts)]
+
+    cmd += ["-map", "0:v", "-map", "0:a"]
+    if clips:
+        cmd += ["-map", "[ad_audio]"]
+    if captions_input_index is not None:
+        cmd += ["-map", f"{captions_input_index}:s"]
+
+    cmd += ["-c:v", "copy", "-c:a", "aac"]
+    if captions_input_index is not None:
+        cmd += ["-c:s", "mov_text"]
+    if clips:
+        cmd += ["-metadata:s:a:0", "title=Original Audio"]
+        cmd += ["-metadata:s:a:1", "title=Audio Description"]
+
+    cmd += [str(output_path)]
+    return cmd
+
+
+def run(run_dir: str | Path) -> dict[str, Any]:
+    """Mux the original video with the AD audio track and captions.
+
+    Args:
+        run_dir: run directory containing `ad_audio.json` (from S10 tts).
+
+    Returns:
+        The mux.json dict (also written to `run_dir/mux.json`).
+    """
+    run_dir = Path(run_dir)
+    ad_audio_path = run_dir / "ad_audio.json"
+    if not ad_audio_path.is_file():
+        raise FileNotFoundError(f"ad_audio.json not found in {run_dir}; run S10 tts first")
+
+    ad_audio_data = json.loads(ad_audio_path.read_text())
+    source_path = Path(ad_audio_data["source_path"])
+    if not source_path.is_file():
+        raise FileNotFoundError(f"source video not found: {source_path}")
+
+    clips = ad_audio_data["clips"]
+
+    captions_path = run_dir / "captions.srt"
+    if not captions_path.is_file():
+        captions_path = None
+
+    output_path = run_dir / "output.mp4"
+
+    cmd = _build_ffmpeg_command(source_path, clips, captions_path, output_path)
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f"command failed: {' '.join(cmd)}")
+        print(result.stderr)
+        raise MuxError(f"ffmpeg mux failed for {source_path}: {result.stderr}")
+
+    mux_result: dict[str, Any] = {
+        "video_id": ad_audio_data["video_id"],
+        "source_path": str(source_path),
+        "output_path": str(output_path),
+        "captions_path": str(captions_path) if captions_path is not None else None,
+        "num_ad_clips": len(clips),
+        "has_ad_track": bool(clips),
+        "ffmpeg_command": cmd,
+    }
+
+    (run_dir / "mux.json").write_text(json.dumps(mux_result, indent=2))
+
+    return mux_result
