@@ -41,7 +41,7 @@ Output (`schedule.json`'s shape, written by `s09_solve.py`)::
                 "duration": float,                          # final measured duration
                 "gap_class": "clear" | "music",
                 "merged_shot_indices": [int, ...] | None,  # non-null if this absorbed another draft
-                "repairs_applied": [str, ...]                # e.g. ["compress"], ["merge","relocate"], []
+                "repairs_applied": [str, ...]                # e.g. ["compress"], ["compress","merge"], []
             }
         ],
         "dropped": [
@@ -295,28 +295,39 @@ def solve(
                 )
             else:
                 target_duration = max(c[2] for c in candidates)
-                new_text = compress_fn(text, target_duration)
-                new_duration = measure_fn(new_text)
-                placed = _try_place(shot_index, new_text, new_duration, window, working_gaps)
-                if placed is not None:
-                    placed["repairs_applied"] = ["compress"]
+                try:
+                    new_text = compress_fn(text, target_duration)
+                    new_duration = measure_fn(new_text)
+                except Exception as exc:  # noqa: BLE001 -- injected callback, must not crash the solve
                     trace.append(
                         {
                             "shot_index": shot_index,
                             "step": "compress",
-                            "detail": f"{duration:.2f}s -> {new_duration:.2f}s, placed at {placed['start']:.2f}s",
+                            "detail": f"compress_fn/measure_fn raised: {exc}",
                         }
                     )
-                    placements_by_shot[shot_index] = placed
-                    continue
-                else:
-                    trace.append(
-                        {
-                            "shot_index": shot_index,
-                            "step": "compress",
-                            "detail": f"compressed to {new_duration:.2f}s, still doesn't fit",
-                        }
-                    )
+                    new_text = None
+                if new_text is not None:
+                    placed = _try_place(shot_index, new_text, new_duration, window, working_gaps)
+                    if placed is not None:
+                        placed["repairs_applied"] = ["compress"]
+                        trace.append(
+                            {
+                                "shot_index": shot_index,
+                                "step": "compress",
+                                "detail": f"{duration:.2f}s -> {new_duration:.2f}s, placed at {placed['start']:.2f}s",
+                            }
+                        )
+                        placements_by_shot[shot_index] = placed
+                        continue
+                    else:
+                        trace.append(
+                            {
+                                "shot_index": shot_index,
+                                "step": "compress",
+                                "detail": f"compressed to {new_duration:.2f}s, still doesn't fit",
+                            }
+                        )
 
         # --- merge ---
         if measure_fn is None:
@@ -361,7 +372,17 @@ def solve(
                     if first_text and first_text[-1] not in ".!?":
                         first_text += "."
                     merged_text = f"{first_text} {second['text']}".strip()
-                    merged_duration = measure_fn(merged_text)
+                    try:
+                        merged_duration = measure_fn(merged_text)
+                    except Exception as exc:  # noqa: BLE001 -- injected callback, must not crash the solve
+                        trace.append(
+                            {
+                                "shot_index": shot_index,
+                                "step": "merge",
+                                "detail": f"measure_fn raised for shot {occupant['shot_index']}: {exc}",
+                            }
+                        )
+                        continue
                     merged_window = {"earliest": merged_earliest, "latest": merged_latest}
 
                     # The merged block keeps the already-placed occupant's
@@ -382,7 +403,9 @@ def solve(
                         final_start = next(
                             o["start"] for o in gap["_occupants"] if o["shot_index"] == kept_shot_index
                         )
-                        prior_merged = placements_by_shot[kept_shot_index].get("merged_shot_indices") or []
+                        prior_placement = placements_by_shot[kept_shot_index]
+                        prior_merged = prior_placement.get("merged_shot_indices") or []
+                        prior_repairs = prior_placement.get("repairs_applied") or []
                         placements_by_shot[kept_shot_index] = {
                             "shot_index": kept_shot_index,
                             "text": merged_text,
@@ -390,7 +413,7 @@ def solve(
                             "duration": merged_duration,
                             "gap_class": gap["class"],
                             "merged_shot_indices": [*prior_merged, shot_index],
-                            "repairs_applied": ["merge"],
+                            "repairs_applied": [*prior_repairs, "merge"],
                             "_gap_index": gap_index,
                         }
                         # Repacking may have shifted *other* occupants of

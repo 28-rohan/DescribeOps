@@ -30,20 +30,29 @@ _DEFAULT_MODEL_PATH = Path(".cache/kokoro/kokoro-v1.0.int8.onnx")
 _DEFAULT_VOICES_PATH = Path(".cache/kokoro/voices-v1.0.bin")
 _DEFAULT_VOICE = "af_heart"
 
+# Keyed by (model_path, voices_path) so a ~90MB ONNX model loads once per
+# process rather than once per synthesize/measure call -- S8 and S9 call
+# measure_duration() once per draft (S9 potentially several times per
+# repair attempt), and reloading the model each time dominates runtime.
+_KOKORO_CACHE: dict[tuple[str, str], Any] = {}
+
 
 class TTSError(RuntimeError):
     """Raised when Kokoro model files are missing or synthesis fails."""
 
 
 def _load_kokoro(model_path: Path, voices_path: Path) -> Any:
-    if not model_path.is_file() or not voices_path.is_file():
-        raise TTSError(
-            f"Kokoro model files not found at {model_path} / {voices_path}; "
-            "see describeops/audio/tts.py module docstring for download commands"
-        )
-    from kokoro_onnx import Kokoro
+    cache_key = (str(model_path), str(voices_path))
+    if cache_key not in _KOKORO_CACHE:
+        if not model_path.is_file() or not voices_path.is_file():
+            raise TTSError(
+                f"Kokoro model files not found at {model_path} / {voices_path}; "
+                "see describeops/audio/tts.py module docstring for download commands"
+            )
+        from kokoro_onnx import Kokoro
 
-    return Kokoro(str(model_path), str(voices_path))
+        _KOKORO_CACHE[cache_key] = Kokoro(str(model_path), str(voices_path))
+    return _KOKORO_CACHE[cache_key]
 
 
 def _synthesize_samples(

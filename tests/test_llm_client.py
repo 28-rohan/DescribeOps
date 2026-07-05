@@ -89,6 +89,26 @@ def test_complete_unknown_model_pricing_raises(tmp_path, monkeypatch):
         )
 
 
+def test_unknown_model_pricing_raises_before_the_api_call(tmp_path, monkeypatch):
+    # Pricing must be validated before any API call is made -- otherwise a
+    # real request could be sent (and billed) but never logged, because the
+    # failure only surfaces after the response comes back.
+    fake_client = _patch_anthropic(monkeypatch)
+    db_path = tmp_path / "costs.sqlite3"
+
+    with pytest.raises(llm_client.LLMClientError):
+        llm_client.complete(
+            stage="s06_scenes",
+            model="claude-unknown-model",
+            messages=[{"role": "user", "content": "hi"}],
+            backend="claude",
+            db_path=db_path,
+        )
+
+    assert len(fake_client.messages.calls) == 0
+    assert llm_client.get_calls(db_path) == []
+
+
 class _FakeInputs(dict):
     """Mimics transformers' BatchFeature: dict-like (for **inputs) with
     attribute access (for inputs.input_ids)."""

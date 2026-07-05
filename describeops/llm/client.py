@@ -100,15 +100,22 @@ _BACKEND_PRICING: dict[str, dict[str, tuple[float, float]]] = {
 }
 
 
+def _validate_pricing_known(backend: str, model: str) -> None:
+    """Raises before any API call is made, not after -- if this were part
+    of _estimate_cost (called only after the response comes back), an
+    unknown-model failure would mean real API spend was never logged."""
+    if backend == "local":
+        return
+    if backend not in _BACKEND_PRICING:
+        raise LLMClientError(f"unknown backend {backend!r}; expected 'local', 'claude', or 'gemini'")
+    if model not in _BACKEND_PRICING[backend]:
+        raise LLMClientError(f"no pricing entry for {backend} model {model!r}")
+
+
 def _estimate_cost(backend: str, model: str, prompt_tokens: int, completion_tokens: int) -> float:
     if backend == "local":
         return 0.0
-    if backend not in _BACKEND_PRICING:
-        raise LLMClientError(f"unknown backend {backend!r}; expected 'local', 'claude', or 'gemini'")
-    pricing = _BACKEND_PRICING[backend].get(model)
-    if pricing is None:
-        raise LLMClientError(f"no pricing entry for {backend} model {model!r}")
-    input_price, output_price = pricing
+    input_price, output_price = _BACKEND_PRICING[backend][model]
     return (prompt_tokens / 1_000_000) * input_price + (
         completion_tokens / 1_000_000
     ) * output_price
@@ -164,6 +171,8 @@ def _dispatch_and_log(
     db_path: Path,
     call_fn: Any,
 ) -> str:
+    _validate_pricing_known(backend, model)
+
     start = time.monotonic()
     text, prompt_tokens, completion_tokens = call_fn()
     latency_sec = time.monotonic() - start

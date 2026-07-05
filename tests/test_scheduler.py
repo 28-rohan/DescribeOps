@@ -398,3 +398,76 @@ def test_solve_is_deterministic():
     assert result1 == result2
     # Confirm the caller's gap list isn't mutated (internal deep copy).
     assert gaps1 == gaps1_before
+
+
+# 20. compress_fn raising must not crash the whole solve -- falls through
+# to merge/relocate/drop like any other compress failure.
+def test_compress_fn_exception_is_caught_and_falls_through():
+    drafts = [_draft(0, "text", anchor_time=5.0, priority=3, min_duration=6.0)]
+    gaps = [_gap(0.0, 5.0)]
+
+    def compress_fn(text, target_duration):
+        raise RuntimeError("simulated API outage")
+
+    def measure_fn(text):
+        return 5.5
+
+    result = scheduler.solve(drafts, gaps, compress_fn=compress_fn, measure_fn=measure_fn)
+
+    assert result["placements"] == []
+    assert 0 in _dropped_by_shot(result)
+    compress_entries = [t for t in result["trace"] if t["shot_index"] == 0 and t["step"] == "compress"]
+    assert any("raised" in e["detail"] for e in compress_entries)
+
+
+# 21. measure_fn raising during a merge attempt must not crash the solve --
+# that candidate is skipped and the next one (or relocate/drop) is tried.
+def test_merge_measure_fn_exception_is_caught_and_falls_through():
+    drafts = [
+        _draft(0, "A", anchor_time=4.0, priority=5, min_duration=2.0, earliest=0.0),
+        _draft(1, "B", anchor_time=2.0, priority=3, min_duration=3.0, earliest=0.0),
+    ]
+    gaps = [_gap(0.0, 4.0)]
+
+    def measure_fn(text):
+        raise RuntimeError("simulated TTS failure")
+
+    result = scheduler.solve(drafts, gaps, measure_fn=measure_fn)
+
+    placements = _placements_by_shot(result)
+    assert 0 in placements
+    assert placements[0]["merged_shot_indices"] is None  # merge never succeeded
+    assert 1 in _dropped_by_shot(result)
+    merge_entries = [t for t in result["trace"] if t["shot_index"] == 1 and t["step"] == "merge"]
+    assert any("raised" in e["detail"] for e in merge_entries)
+
+
+# 22. Merge appends to (doesn't overwrite) a prior repair's history.
+def test_merge_appends_to_existing_repairs_applied():
+    # A needs compression to fit at all (min_duration 12 vs gap 10), placed
+    # via compress at start=0, duration=3.0 (compressed), cursor->3.25.
+    # B (tight window [0,3], can't reach past cursor on its own) then
+    # merges into A's now-compressed slot.
+    drafts = [
+        _draft(0, "A", anchor_time=10.0, priority=5, min_duration=12.0, earliest=0.0),
+        _draft(1, "B", anchor_time=3.0, priority=3, min_duration=1.0, earliest=0.0),
+    ]
+    gaps = [_gap(0.0, 10.0)]
+
+    def compress_fn(text, target_duration):
+        return "A-short"
+
+    def measure_fn(text):
+        if text == "A-short":
+            return 3.0
+        if text == "B. A-short":
+            return 2.5
+        raise AssertionError(f"unexpected text measured: {text!r}")
+
+    result = scheduler.solve(drafts, gaps, compress_fn=compress_fn, measure_fn=measure_fn)
+
+    placements = _placements_by_shot(result)
+    assert 0 in placements
+    assert placements[0]["repairs_applied"] == ["compress", "merge"]
+    assert placements[0]["merged_shot_indices"] == [1]
+    assert placements[0]["text"] == "B. A-short"
