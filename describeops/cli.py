@@ -32,6 +32,7 @@ STAGES: list[tuple[int, str, str, str]] = [
     (6, "scenes", "describeops.stages.s06_scenes", "scenes.json"),
     (7, "continuity", "describeops.stages.s07_continuity", "entities.json"),
     (8, "drafts", "describeops.stages.s08_drafts", "drafts.json"),
+    (9, "solve", "describeops.stages.s09_solve", "schedule.json"),
 ]
 
 _MAX_STAGE = STAGES[-1][0]
@@ -48,12 +49,20 @@ def _run_stage(
     run_dir: Path,
     asr_model: str,
     llm_backends: dict[str, tuple[str, str | None]],
+    compression_backend: str,
+    compression_model: str | None,
 ) -> None:
     module = import_module(module_name)
     if number == 1:
         module.run(video_path, run_dir)
     elif number == 3:
         module.run(run_dir, model_name=asr_model)
+    elif number == 9:
+        # S9's run() takes compression_backend=/compression_model= (only the
+        # solver's compress repair move needs an LLM), not backend=/model=
+        # like the other LLM-calling stages -- doesn't fit _LLM_STAGE_NAMES'
+        # dict shape, same reason S3 gets its own elif above.
+        module.run(run_dir, compression_backend=compression_backend, compression_model=compression_model)
     elif number in _LLM_STAGE_NAMES:
         backend, model = llm_backends[_LLM_STAGE_NAMES[number]]
         module.run(run_dir, backend=backend, model=model)
@@ -73,6 +82,8 @@ def run_pipeline(
     continuity_model: str | None = None,
     drafts_backend: str = "local",
     drafts_model: str | None = None,
+    compression_backend: str = "local",
+    compression_model: str | None = None,
 ) -> Path:
     """Run pipeline stages [from_stage, to_stage] over a video.
 
@@ -89,6 +100,10 @@ def run_pipeline(
         drafts_backend: "local" (default), "claude", or "gemini" for S8
             draft generation (comparison arms; never the default).
         drafts_model: model name for S8; defaults per drafts_backend if not given.
+        compression_backend: "local" (default), "claude", or "gemini" for
+            S9's compress repair move (comparison arms; never the default).
+        compression_model: model name for S9; defaults per
+            compression_backend if not given.
 
     Returns the run directory the stage artifacts were written to.
     """
@@ -114,7 +129,16 @@ def run_pipeline(
         if not from_stage <= number <= to_stage:
             continue
         print(f"[S{number} {name}] running...")
-        _run_stage(number, module_name, video_path, run_dir, asr_model, llm_backends)
+        _run_stage(
+            number,
+            module_name,
+            video_path,
+            run_dir,
+            asr_model,
+            llm_backends,
+            compression_backend,
+            compression_model,
+        )
         print(f"[S{number} {name}] wrote {run_dir / artifact}")
 
     return run_dir
@@ -178,6 +202,17 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="model name for S8 drafts (default: per-backend default)",
     )
+    run_parser.add_argument(
+        "--compression-backend",
+        default="local",
+        choices=["local", "claude", "gemini"],
+        help="LLM backend for S9's compress repair move (default: local)",
+    )
+    run_parser.add_argument(
+        "--compression-model",
+        default=None,
+        help="model name for S9 compression (default: per-backend default)",
+    )
 
     args = parser.parse_args(argv)
 
@@ -194,6 +229,8 @@ def main(argv: list[str] | None = None) -> int:
             continuity_model=args.continuity_model,
             drafts_backend=args.drafts_backend,
             drafts_model=args.drafts_model,
+            compression_backend=args.compression_backend,
+            compression_model=args.compression_model,
         )
     except (ValueError, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
