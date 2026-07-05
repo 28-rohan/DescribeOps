@@ -21,6 +21,7 @@ dependencies = [
     "sentence-transformers>=5.6.0",
     "accelerate>=1.14.0",
     "torch>=2.8.0",
+    "chromadb>=1.5.9",
 ]
 
 [project.scripts]
