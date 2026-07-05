@@ -190,8 +190,13 @@ def _load_local_vlm(model: str) -> tuple[Any, Any]:
         from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2_5_VLForConditionalGeneration
 
         quant_config = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch.float16)
+        # device_map="auto" refuses to load on a 6GB card -- its memory
+        # estimate leaves enough headroom that it insists on offloading some
+        # layers to CPU/disk even though the whole 4-bit model (~5.8GB) fits.
+        # Forcing everything onto GPU 0 works; this assumes a single-GPU
+        # machine, matching this project's target hardware.
         vlm = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-            model, quantization_config=quant_config, device_map="auto"
+            model, quantization_config=quant_config, device_map={"": 0}
         )
         processor = AutoProcessor.from_pretrained(model)
         _LOCAL_VLM_CACHE[model] = (vlm, processor)
