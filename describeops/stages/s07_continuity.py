@@ -115,6 +115,11 @@ def _parse_match_response(text: str, candidate_ids: set[str]) -> str | None:
     if match_id is None:
         return None
     match_id = str(match_id)
+    # some backends (observed with the local Qwen model) emit the JSON
+    # string "null" rather than the JSON literal null for "no match" --
+    # treat it the same way rather than rejecting it as an invalid id.
+    if match_id.strip().lower() in ("null", "none"):
+        return None
     if match_id not in candidate_ids:
         raise ValueError(f"model returned entity_id {match_id!r} not among candidates {candidate_ids}")
     return match_id

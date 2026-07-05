@@ -113,6 +113,23 @@ def test_continuity_llm_can_reject_candidate_as_new_entity(run_dir_with_scenes, 
     assert result["shot_entity_map"]["0"] != result["shot_entity_map"]["1"]
 
 
+def test_continuity_string_null_treated_as_no_match(run_dir_with_scenes, monkeypatch):
+    # observed with the local Qwen backend: it sometimes emits the JSON
+    # *string* "null" instead of the JSON literal null for "no match".
+    run_dir = run_dir_with_scenes(
+        [
+            (0, [{"desc": "a woman in a red cloak", "attributes": []}]),
+            (1, [{"desc": "a woman wearing a red cloak", "attributes": []}]),
+        ]
+    )
+    monkeypatch.setattr(llm_client, "complete", lambda **kwargs: '{"match_entity_id": "null"}')
+
+    result = s07_continuity.run(run_dir)
+
+    assert len(result["entities"]) == 2
+    assert result["resolution_errors"] == []
+
+
 def test_continuity_repairs_malformed_response(run_dir_with_scenes, monkeypatch):
     run_dir = run_dir_with_scenes(
         [
