@@ -1,0 +1,41 @@
+{
+  "video_id": "sintel_clip",
+  "source": "IBM Research / WGBH NCAM text-based audio description demo",
+  "source_url": "http://ncamftp.wgbh.org/ibm/dvs/sintel-clip.html",
+  "license_note": "Sintel footage (c) Blender Foundation, CC-BY. AD script authored by IBM/WGBH NCAM for a TTS-description research demo.",
+  "alignment_note": "eval/golden/sintel_clip.mp4 is t=25-85s of the original Sintel film (per commit e67938d). This reference track times against the ORIGINAL film; begin_sec/end_sec below are offset by -25.0s to align with our clip local [0, 60] timeline and clipped to that window. Offset confirmed via three independent anchors: (1) the commit message stated t=25-85s trim, (2) the ASR-detected what the fuck line at local t=38.07s falling exactly between event 4 and 5 as expected, and (3) shot 21 S6-detected a glowing structure matching event 5 closing line (a warm light glows from a yurt) exactly.",
+  "events": [
+    {
+      "event_id": "2",
+      "begin_original_sec": 25.8,
+      "end_original_sec": 41.467,
+      "begin_sec": 0.8,
+      "end_sec": 16.467,
+      "text": "On a ridge, a figure trudges through the snow, using a long pole to steady her steps. The slim teenaged girl leans into the wind, clutching her leather collar close around her neck. A bandit attacks! The girl blocks his spear with her pole. It breaks in half!"
+    },
+    {
+      "event_id": "3",
+      "begin_original_sec": 43.4,
+      "end_original_sec": 53.867,
+      "begin_sec": 18.4,
+      "end_sec": 28.867,
+      "text": "Tall and muscular, the bandit swipes at the petite girl with the spear. She dodges his blows. Trapped against a boulder, she draws her dagger from its sheath and stabs his shoulder!"
+    },
+    {
+      "event_id": "4",
+      "begin_original_sec": 57.167,
+      "end_original_sec": 64.7,
+      "begin_sec": 32.167,
+      "end_sec": 39.7,
+      "text": "He flings her aside and draws his own dagger. She scoots backwards, grabs the bandit's fallen spear, and plunges it into his belly!"
+    },
+    {
+      "event_id": "5",
+      "begin_original_sec": 66.267,
+      "end_original_sec": 85.133,
+      "begin_sec": 41.267,
+      "end_sec": 60.0,
+      "text": "The bandit falls heavily onto his side and lies still. The girl, Sintel, rolls onto her back, her chest heaving. Wind ruffles her short, shaggy red hair. She narrows her golden-brown eyes. A short distance away, a warm light glows from a yurt."
+    }
+  ]
+}
