@@ -272,10 +272,12 @@ def test_upload_saves_file_and_starts_job(upload_client):
     )
     assert response.status_code == 200
     body = response.json()
-    assert body["video_id"] == "my_clip"
+    assert body["video_id"] != "my_clip"
     assert "job_id" in body
 
-    saved_path = module.UPLOAD_DIR / "my_clip.mp4"
+    saved_path = module.UPLOAD_DIR / (body["video_id"] + ".mp4")
+    another = client.post("/api/upload", files={"file": ("my_clip.mp4", b"another")})
+    assert another.json()["video_id"] != body["video_id"]
     assert saved_path.read_bytes() == b"fake video bytes"
 
 
@@ -304,6 +306,6 @@ def test_get_job_reports_status_after_completion(upload_client):
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "done"
-    assert body["video_id"] == "clip"
+    assert body["video_id"] == module._jobs[job_id]["video_id"]
     assert body["current_stage"] is None
     assert 1 in body["completed_stages"]

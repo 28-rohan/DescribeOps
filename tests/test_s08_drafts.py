@@ -96,7 +96,7 @@ def test_drafts_produces_expected_schema_and_skips_error_shots(run_dir_basic, mo
     assert draft0["text"] == "description 1"
     assert draft0["anchor_time"] == 0.0
     assert draft0["min_duration"] == 1.5
-    assert draft0["valid_window"] == {"earliest": 0.0, "latest": 0.0}
+    assert draft0["valid_window"] == {"earliest": 0.0, "latest": 2.0}
 
     drafts_json_path = run_dir_basic / "drafts.json"
     assert drafts_json_path.is_file()

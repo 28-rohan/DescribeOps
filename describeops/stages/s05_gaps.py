@@ -200,7 +200,8 @@ def run(run_dir: str | Path) -> dict[str, Any]:
 
     samples = load_pcm16_mono(audio_path)
     stub_broken_torchcodec()
-    classifier = transformers.pipeline("audio-classification", model=_AST_MODEL)
+    # Reserve GPU memory for the resident 4-bit Qwen model in S6-S9.
+    classifier = transformers.pipeline("audio-classification", model=_AST_MODEL, device=-1)
 
     gaps = []
     for start, end, usable_duration in usable_gaps:

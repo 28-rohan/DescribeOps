@@ -80,7 +80,7 @@ def _load_embedding_model() -> Any:
         stub_broken_torchcodec()
         from sentence_transformers import SentenceTransformer
 
-        _EMBEDDING_MODEL_CACHE[_EMBEDDING_MODEL_NAME] = SentenceTransformer(_EMBEDDING_MODEL_NAME)
+        _EMBEDDING_MODEL_CACHE[_EMBEDDING_MODEL_NAME] = SentenceTransformer(_EMBEDDING_MODEL_NAME, device="cpu")
     return _EMBEDDING_MODEL_CACHE[_EMBEDDING_MODEL_NAME]
 
 

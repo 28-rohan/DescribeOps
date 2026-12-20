@@ -22,7 +22,7 @@ Output JSON (`drafts.json`), all timestamps float seconds from video start::
             {
                 "shot_index": int,
                 "text": str,
-                "anchor_time": float,       # must be heard by this point
+                "anchor_time": float,       # shot start, see valid_window for deadline
                 "priority": int,            # 1-5, plot_salience + event-type bonus
                 "min_duration": float,      # seconds, measured via Kokoro TTS
                 "valid_window": {"earliest": float, "latest": float}
@@ -200,7 +200,7 @@ def run(
                 "min_duration": min_duration,
                 "valid_window": {
                     "earliest": max(0.0, anchor_time - _LOOKBACK_SECONDS),
-                    "latest": anchor_time,
+                    "latest": scene["end"] if anchor_time == 0 else anchor_time,
                 },
             }
         )

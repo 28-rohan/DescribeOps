@@ -9,10 +9,8 @@ calls this "the demo milestone."
 The output carries **two audio streams**, matching how real AD delivery
 works (a viewer picks a track in their player): stream 0 is the original
 program audio, untouched; stream 1 is the AD-mixed track (original audio
-plus narration). Both are safe to combine without ducking or volume
-normalization, because S9's solver placed every clip in a non-speech gap
-by construction — they were never designed to play simultaneously with
-dialogue.
+plus narration). Validate the rendered WAV durations against S5 gaps
+before muxing. Limit peaks in the mixed stream.
 
 Input: `run_dir/ad_audio.json`, as written by `s10_tts.run`, plus
 `run_dir/captions.srt` (from S3), if present.
@@ -41,9 +39,13 @@ stage is idempotent and safe to re-run via `describeops run
 from __future__ import annotations
 
 import json
+import math
 import subprocess
+import wave
 from pathlib import Path
 from typing import Any
+
+from describeops.solver.scheduler import _INTER_DRAFT_PADDING_SEC
 
 
 class MuxError(RuntimeError):
@@ -78,10 +80,10 @@ def _build_ffmpeg_command(
         filter_parts.append(
             f"{''.join(clip_labels)}amix=inputs={len(clips)}:duration=longest:normalize=0[narration]"
         )
-        filter_parts.append("[0:a][narration]amix=inputs=2:duration=first:normalize=0[ad_audio]")
+        filter_parts.append("[0:a:0][narration]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=0:latency=1[ad_audio]")
         cmd += ["-filter_complex", ";".join(filter_parts)]
 
-    cmd += ["-map", "0:v", "-map", "0:a"]
+    cmd += ["-map", "0:v:0", "-map", "0:a:0"]
     if clips:
         cmd += ["-map", "[ad_audio]"]
     if captions_input_index is not None:
@@ -91,11 +93,38 @@ def _build_ffmpeg_command(
     if captions_input_index is not None:
         cmd += ["-c:s", "mov_text"]
     if clips:
-        cmd += ["-metadata:s:a:0", "title=Original Audio"]
-        cmd += ["-metadata:s:a:1", "title=Audio Description"]
+        cmd += ["-metadata:s:a:0", "handler_name=Original Audio"]
+        cmd += ["-metadata:s:a:1", "handler_name=Audio Description"]
 
     cmd += [str(output_path)]
     return cmd
+
+
+def _validate_audio(run_dir: Path, clips: list[dict[str, Any]]) -> None:
+    """Use the same millisecond offsets as adelay and S5's padded ASR/VAD gaps."""
+    if not clips:
+        return
+    gap_map = json.loads((run_dir / "gaps.json").read_text())
+    previous_end = None
+    for clip in sorted(clips, key=lambda item: item["start"]):
+        shot = clip["shot_index"]
+        if not math.isfinite(clip["start"]) or clip["start"] < 0:
+            raise MuxError(f"Invalid start for shot {shot}")
+        start = round(clip["start"] * 1000) / 1000
+        with wave.open(clip["audio_path"], "rb") as audio:
+            duration = audio.getnframes() / audio.getframerate()
+        end = start + duration
+        if duration <= 0 or end > gap_map["duration_sec"]:
+            raise MuxError(f"Shot {shot} is empty or exceeds the video duration")
+        if previous_end is not None and start < previous_end + _INTER_DRAFT_PADDING_SEC - 1e-9:
+            raise MuxError(f"Shot {shot} overlaps the preceding narration or its required pause")
+        if not any(
+            gap["class"] in ("clear", "music")
+            and gap["start"] <= start + 1e-9 and end <= gap["end"] + 1e-9
+            for gap in gap_map["gaps"]
+        ):
+            raise MuxError(f"Shot {shot} ({start:.3f}-{end:.3f}s) outside safe gaps, rerun scheduling")
+        previous_end = end
 
 
 def run(run_dir: str | Path) -> dict[str, Any]:
@@ -118,9 +147,10 @@ def run(run_dir: str | Path) -> dict[str, Any]:
         raise FileNotFoundError(f"source video not found: {source_path}")
 
     clips = ad_audio_data["clips"]
+    _validate_audio(run_dir, clips)
 
     captions_path = run_dir / "captions.srt"
-    if not captions_path.is_file():
+    if not captions_path.is_file() or not captions_path.stat().st_size:
         captions_path = None
 
     output_path = run_dir / "output.mp4"

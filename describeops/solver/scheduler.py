@@ -13,8 +13,8 @@ Placement rules (ACB guidelines, plan §2):
 1. Never overlap speech — gaps are already non-speech, so this holds by
    construction as long as a placement stays within `[gap.start, gap.end]`.
 2. Prefer `clear` gaps over `music`; never use `occupied` gaps.
-3. Description must complete before its `anchor_time` (describe before it
-   matters) — enforced via `effective_end = min(gap.end, window.latest)`
+3. Description must complete by its deadline (the opening shot may
+   be narrated during the shot) — enforced via `effective_end = min(gap.end, window.latest)`
    everywhere a placement's end time is checked, not `gap.end` alone.
 4. Fit: spoken duration <= usable (remaining) gap duration.
 
@@ -56,9 +56,15 @@ Output (`schedule.json`'s shape, written by `s09_solve.py`)::
 from __future__ import annotations
 
 import copy
+import math
 from typing import Any, Callable
 
 _INTER_DRAFT_PADDING_SEC = 0.25
+
+
+def _delay(seconds: float) -> float:
+    """Round forwards to an FFmpeg adelay tick, ignoring float noise."""
+    return math.ceil(seconds * 1000 - 1e-9) / 1000
 
 
 def _effective_end(gap: dict[str, Any], window: dict[str, float]) -> float:
@@ -74,17 +80,18 @@ def _find_candidates(
     for i, gap in enumerate(gaps):
         if gap["class"] == "occupied":
             continue
-        effective_end = _effective_end(gap, window)
-        available_start = max(gap["_cursor"], window["earliest"])
-        # No separate "does the window overlap the gap" pre-filter: the
-        # slack check below (available_start + duration <= effective_end)
-        # is the complete constraint, and a strict "<" pre-filter here
-        # would wrongly reject a zero-width window with a zero-duration
-        # draft landing exactly on the boundary.
-        slack = effective_end - available_start - draft_duration
-        if slack < 0:
-            continue
-        candidates.append((i, available_start, slack))
+        # Occupants are chronological even though priority determines insertion order.
+        left = _delay(max(gap["start"], window["earliest"]))
+        right = _effective_end(gap, window)
+        for occ in gap["_occupants"]:
+            limit = min(right, occ["start"] - _INTER_DRAFT_PADDING_SEC)
+            slack = limit - left - draft_duration
+            if slack >= -1e-9:
+                candidates.append((i, left, max(0.0, slack)))
+            left = max(left, _delay(occ["start"] + occ["duration"] + _INTER_DRAFT_PADDING_SEC))
+        slack = right - left - draft_duration
+        if slack >= -1e-9:
+            candidates.append((i, left, max(0.0, slack)))
 
     candidates.sort(
         key=lambda c: (
@@ -114,7 +121,7 @@ def _place_in_gap(
             "text": text,
         }
     )
-    gap["_cursor"] = start + duration + _INTER_DRAFT_PADDING_SEC
+    gap["_occupants"].sort(key=lambda occ: occ["start"])
 
 
 def _try_place(
@@ -153,12 +160,7 @@ def _find_merge_candidates(
     """(gap_index, occupant) pairs for already-placed drafts in gaps the
     failing draft could itself use, sorted by that gap's current slack.
 
-    Uses the *raw* gap span [gap.start, gap.end] to decide which gaps are
-    "the failing draft's own" -- not the cursor-based capacity check
-    `_find_candidates` uses for direct placement. Merge exists precisely
-    for the case where the cursor is already exhausted for this window,
-    so gating candidate gaps on current cursor capacity would be
-    circular and rule out the very gaps merge is meant to rescue.
+    Use raw gap spans because merging can reclaim occupied time.
     """
     results = []
     for gap_index, gap in enumerate(gaps):
@@ -173,7 +175,7 @@ def _find_merge_candidates(
 
     def slack_key(pair: tuple[int, dict[str, Any]]) -> float:
         gap = gaps[pair[0]]
-        return gap["end"] - gap["_cursor"]
+        return gap["end"] - gap["start"] - sum(o["duration"] for o in gap["_occupants"])
 
     results.sort(key=slack_key)
     return results
@@ -187,8 +189,6 @@ def _repack_gap_with_replacement(
     sequentially from gap start. Commits and returns True on success;
     leaves the gap untouched and returns False if any occupant (including
     ones after the replaced slot) no longer fits."""
-    snapshot_occupants = copy.deepcopy(gap["_occupants"])
-    snapshot_cursor = gap["_cursor"]
 
     new_order = []
     inserted = False
@@ -204,18 +204,15 @@ def _repack_gap_with_replacement(
     cursor = gap["start"]
     repacked = []
     for occ in new_order:
-        start = max(cursor, occ["window"]["earliest"])
+        start = _delay(max(cursor, occ["window"]["earliest"]))
         effective_end = _effective_end(gap, occ["window"])
         end = start + occ["duration"]
         if end > effective_end:
-            gap["_occupants"] = snapshot_occupants
-            gap["_cursor"] = snapshot_cursor
             return False
         repacked.append({**occ, "start": start})
         cursor = end + _INTER_DRAFT_PADDING_SEC
 
     gap["_occupants"] = repacked
-    gap["_cursor"] = cursor
     return True
 
 
@@ -245,7 +242,6 @@ def solve(
     """
     working_gaps = copy.deepcopy(gaps)
     for gap in working_gaps:
-        gap["_cursor"] = gap["start"]
         gap["_occupants"] = []
 
     ordered_drafts = sorted(drafts, key=lambda d: (-d["priority"], d["anchor_time"]))

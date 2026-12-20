@@ -471,3 +471,28 @@ def test_merge_appends_to_existing_repairs_applied():
     assert placements[0]["repairs_applied"] == ["compress", "merge"]
     assert placements[0]["merged_shot_indices"] == [1]
     assert placements[0]["text"] == "B. A-short"
+
+
+def test_backfill_before_higher_priority_line():
+    drafts = [_draft(1, "early", 3, 1, 2), _draft(2, "late", 12, 5, 2)]
+    result = scheduler.solve(drafts, [_gap(0, 12)])
+    assert not result["dropped"]
+    assert {p["shot_index"]: p["start"] for p in result["placements"]} == {1: 0, 2: 4}
+
+
+def test_backfill_middle_preserves_both_pauses():
+    drafts = [
+        _draft(1, "first", 2, 5, 2),
+        _draft(2, "last", 9, 4, 2, earliest=6),
+        _draft(3, "middle", 6, 2, 4 - 2 * _PADDING),
+    ]
+    result = scheduler.solve(drafts, [_gap(0, 9)])
+    assert not result["dropped"]
+    assert _placements_by_shot(result)[3]["start"] == pytest.approx(2 + _PADDING)
+
+
+def test_millisecond_delay_cannot_round_into_protected_time():
+    drafts = [_draft(0, "first", 2, 5, 1.0002), _draft(1, "last", 4, 4, 1)]
+    placed = _placements_by_shot(scheduler.solve(drafts, [_gap(0.1501, 4)]))
+    assert placed[0]["start"] == 0.151
+    assert placed[1]["start"] == 1.402

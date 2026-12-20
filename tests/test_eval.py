@@ -270,3 +270,14 @@ def test_run_eval_is_rerunnable(run_dir, db_path):
     second = run_eval.run(run_dir, db_path=db_path)
 
     assert first == second
+
+
+def test_managed_run_rejects_shared_cost_database(run_dir):
+    (run_dir / "run.json").write_text("{}")
+    with pytest.raises(ValueError, match="own cost"):
+        run_eval.run(run_dir, run_dir / "shared.db")
+
+
+def test_eval_includes_dialogue_only_found_by_asr(run_dir, db_path):
+    (run_dir / "transcript.json").write_text('{"words":[{"start":1.5,"end":2.5}]}')
+    assert run_eval.run(run_dir, db_path)["num_timing_violations"] == 1

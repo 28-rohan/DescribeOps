@@ -72,6 +72,10 @@ def run_dir_with_clips(tmp_path):
     video_path = tmp_path / "clip.mp4"
     _make_video_with_audio(video_path, duration=5.0)
 
+    (tmp_path / "gaps.json").write_text(json.dumps({
+        "duration_sec": 5.0,
+        "gaps": [{"start": 0.15, "end": 4.85, "class": "clear"}],
+    }))
     clip0_path = tmp_path / "clip0.wav"
     clip1_path = tmp_path / "clip1.wav"
     _make_clip(clip0_path, duration=1.0)
@@ -128,6 +132,9 @@ def test_mux_produces_playable_output_with_ad_track_and_captions(run_dir_with_cl
     assert kinds.count("video") == 1
     assert kinds.count("audio") == 2
     assert kinds.count("subtitle") == 1
+    assert [s["tags"]["handler_name"] for s in streams if s["codec_type"] == "audio"] == [
+        "Original Audio", "Audio Description"
+    ]
 
 
 def test_mux_without_captions_skips_subtitle_stream(run_dir_with_clips):
@@ -189,3 +196,14 @@ def test_mux_is_rerunnable(run_dir_with_clips):
     second = s11_mux.run(run_dir_with_clips)
 
     assert first == second
+
+
+@pytest.mark.parametrize("start,reason", [(2.1, "pause"), (4.3, "exceeds"), (4.1, "safe gaps")])
+def test_mux_blocks_unsafe_rendered_audio(run_dir_with_clips, start, reason):
+    path = run_dir_with_clips / "ad_audio.json"
+    data = json.loads(path.read_text())
+    data["clips"][1].update(start=start, actual_duration=0.01)
+    path.write_text(json.dumps(data))
+    with pytest.raises(s11_mux.MuxError, match=reason):
+        s11_mux.run(run_dir_with_clips)
+    assert not (run_dir_with_clips / "output.mp4").exists()

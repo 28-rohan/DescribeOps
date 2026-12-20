@@ -10,7 +10,7 @@ Input: a path to a video file (any container ffmpeg can read).
 Output JSON (`media.json`), all timestamps float seconds from video start::
 
     {
-        "video_id": str,               # video_path stem, used as the run directory name
+        "video_id": str,               # run ID, defaults to filename stem for standalone ingestion
         "source_path": str,            # absolute path to the input video
         "duration_sec": float,
         "width": int,
@@ -161,6 +161,7 @@ def run(
     video_path: str | Path,
     run_dir: str | Path,
     frame_interval_sec: float = 2.0,
+    video_id: str | None = None,
 ) -> dict[str, Any]:
     """Ingest a source video: probe, extract audio, dump frames, write media.json.
 
@@ -182,7 +183,7 @@ def run(
     probe = _probe(video_path)
     media = _extract_media_info(probe, video_path)
 
-    media["video_id"] = video_path.stem
+    media["video_id"] = video_id or video_path.stem
     media["source_path"] = str(video_path)
     media["frame_interval_sec"] = frame_interval_sec
 

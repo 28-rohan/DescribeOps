@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -119,9 +120,15 @@ def run_pipeline_job(job_id: str, video_path: Path) -> None:
     """Runs in a background thread; updates `_jobs[job_id]` in place."""
     job = _jobs[job_id]
     log_path = Path(job["log_path"])
-    cmd = [sys.executable, "-m", "describeops.cli", "run", str(video_path), "--to-stage", str(_TO_STAGE)]
+    cmd = [sys.executable, "-u", "-m", "describeops.cli", "run", str(video_path),
+           "--to-stage", str(_TO_STAGE), "--run-id", job["video_id"], "--runs-root", str(RUNS_ROOT)]
     with log_path.open("w", encoding="utf-8") as log_file:
-        process = _launch(cmd)
+        try:
+            process = _launch(cmd)
+        except OSError as exc:
+            log_file.write(f"Unable to launch pipeline: {exc}")
+            job["status"] = "failed"
+            return
         assert process.stdout is not None
         for line in process.stdout:
             log_file.write(line)
@@ -131,6 +138,8 @@ def run_pipeline_job(job_id: str, video_path: Path) -> None:
 
 
 def _run_dir(video_id: str) -> Path:
+    if Path(video_id).name != video_id or video_id in (".", ".."):
+        raise HTTPException(404, "invalid run ID")
     run_dir = RUNS_ROOT / video_id
     if not run_dir.is_dir():
         raise HTTPException(404, f"no run directory for video_id {video_id!r}")
@@ -251,7 +260,7 @@ _VALID_VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm", ".avi"}
 
 
 @app.post("/api/upload")
-async def upload_video(file: UploadFile) -> dict[str, Any]:
+def upload_video(file: UploadFile) -> dict[str, Any]:
     if not file.filename:
         raise HTTPException(400, "no filename provided")
     suffix = Path(file.filename).suffix.lower()
@@ -261,11 +270,10 @@ async def upload_video(file: UploadFile) -> dict[str, Any]:
         )
 
     UPLOAD_DIR.mkdir(exist_ok=True)
-    video_path = UPLOAD_DIR / file.filename
-    with video_path.open("wb") as f:
-        f.write(await file.read())
-
-    video_id = video_path.stem
+    video_id = str(uuid.uuid4())
+    video_path = UPLOAD_DIR / f"{video_id}{suffix}"
+    with video_path.open("xb") as f:
+        shutil.copyfileobj(file.file, f, length=1024 * 1024)
     job_id = str(uuid.uuid4())
     log_path = UPLOAD_DIR / f"{job_id}.log"
     _jobs[job_id] = {"video_id": video_id, "status": "running", "log_path": str(log_path)}

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, "codex/**"]
   pull_request:
 
 jobs:
@@ -14,6 +14,9 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v3
 
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
       - name: Verify ffmpeg is available
         run: ffmpeg -version && ffprobe -version
 
@@ -23,13 +26,17 @@ jobs:
           path: |
             ~/.cache/huggingface
             ~/.cache/torch
+            .cache/kokoro
           key: describeops-models-${{ runner.os }}
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --locked
+
+      - name: Verify Kokoro assets
+        run: uv run --locked python -m describeops.models
 
       - name: Lint
-        run: uv run ruff check describeops/ tests/
+        run: uv run ruff check describeops/ tests/ eval/ review-ui/backend/
 
       - name: Unit tests
         run: uv run pytest tests/ -x

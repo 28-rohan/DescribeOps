@@ -2,10 +2,10 @@
 
 Usage::
 
-    describeops run VIDEO [--from-stage N] [--to-stage M] [--runs-root DIR]
+    describeops run VIDEO [--from-stage N --run-id UUID] [--to-stage M] [--runs-root DIR]
 
 Runs pipeline stages in order over VIDEO, caching each stage's JSON output
-under ``<runs-root>/<video_id>/`` (video_id = the video filename stem).
+under ``<runs-root>/<video_id>/`` (video_id = a unique run UUID).
 ``--from-stage N`` skips earlier stages and relies on their cached outputs
 being present in the run directory; each stage validates its own inputs
 and fails with a clear error if a required upstream artifact is missing.
@@ -18,9 +18,14 @@ ones.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import uuid
 import sys
 from importlib import import_module
 from pathlib import Path
+
+from describeops import preflight
 
 # (stage number, name, module, output artifact). Order defines the pipeline.
 STAGES: list[tuple[int, str, str, str]] = [
@@ -56,7 +61,7 @@ def _run_stage(
 ) -> None:
     module = import_module(module_name)
     if number == 1:
-        module.run(video_path, run_dir)
+        module.run(video_path, run_dir, video_id=run_dir.name)
     elif number == 3:
         module.run(run_dir, model_name=asr_model)
     elif number == 9:
@@ -64,10 +69,11 @@ def _run_stage(
         # solver's compress repair move needs an LLM), not backend=/model=
         # like the other LLM-calling stages -- doesn't fit _LLM_STAGE_NAMES'
         # dict shape, same reason S3 gets its own elif above.
-        module.run(run_dir, compression_backend=compression_backend, compression_model=compression_model)
+        module.run(run_dir, compression_backend=compression_backend, compression_model=compression_model,
+                   db_path=run_dir / "llm_costs.sqlite3")
     elif number in _LLM_STAGE_NAMES:
         backend, model = llm_backends[_LLM_STAGE_NAMES[number]]
-        module.run(run_dir, backend=backend, model=model)
+        module.run(run_dir, backend=backend, model=model, db_path=run_dir / "llm_costs.sqlite3")
     else:
         module.run(run_dir)
 
@@ -86,6 +92,7 @@ def run_pipeline(
     drafts_model: str | None = None,
     compression_backend: str = "local",
     compression_model: str | None = None,
+    run_id: str | None = None,
 ) -> Path:
     """Run pipeline stages [from_stage, to_stage] over a video.
 
@@ -119,7 +126,31 @@ def run_pipeline(
     if not video_path.is_file():
         raise FileNotFoundError(f"video not found: {video_path}")
 
-    run_dir = Path(runs_root) / video_path.stem
+    if from_stage > 1 and not run_id:
+        raise ValueError("resume requires --run-id from the original run")
+    run_id = str(uuid.UUID(run_id)) if run_id else str(uuid.uuid4())
+    run_dir = Path(runs_root).resolve() / run_id
+    preflight.check(from_stage, to_stage, {
+        6: scenes_backend, 7: continuity_backend, 8: drafts_backend, 9: compression_backend,
+    })
+    with video_path.open("rb") as source:
+        project_id = hashlib.file_digest(source, "sha256").hexdigest()
+    manifest = run_dir / "run.json"
+    if from_stage == 1:
+        run_dir.mkdir(parents=True, exist_ok=False)
+        manifest.write_text(json.dumps({
+            "project_id": project_id, "run_id": run_id, "source": str(video_path.resolve()),
+        }, indent=2))
+    else:
+        saved = json.loads(manifest.read_text())
+        if saved["project_id"] != project_id or Path(saved["source"]) != video_path.resolve():
+            raise ValueError("source changed since ingestion, start a new run")
+        if from_stage <= 9 and (run_dir / "review_preferences.jsonl").exists():
+            raise ValueError("schedule already reviewed, start a new run to preserve decisions")
+        for _, _, _, artifact in STAGES[:from_stage - 1]:
+            if not (run_dir / artifact).is_file():
+                raise FileNotFoundError(f"missing {artifact}, resume from an earlier stage")
+    print(f"Run ID: {run_id} ({run_dir})", flush=True)
 
     llm_backends: dict[str, tuple[str, str | None]] = {
         "scenes": (scenes_backend, scenes_model),
@@ -127,10 +158,16 @@ def run_pipeline(
         "drafts": (drafts_backend, drafts_model),
     }
 
+    # A failed or partial rerun must not leave old downstream outputs live.
+    for _, _, _, artifact in STAGES[from_stage - 1:]:
+        (run_dir / artifact).unlink(missing_ok=True)
+    for artifact in ("mux.json", "eval.json"):
+        (run_dir / artifact).unlink(missing_ok=True)
+
     for number, name, module_name, artifact in STAGES:
         if not from_stage <= number <= to_stage:
             continue
-        print(f"[S{number} {name}] running...")
+        print(f"[S{number} {name}] running...", flush=True)
         _run_stage(
             number,
             module_name,
@@ -141,7 +178,7 @@ def run_pipeline(
             compression_backend,
             compression_model,
         )
-        print(f"[S{number} {name}] wrote {run_dir / artifact}")
+        print(f"[S{number} {name}] wrote {run_dir / artifact}", flush=True)
 
     return run_dir
 
@@ -151,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     run_parser = subparsers.add_parser("run", help="run pipeline stages over a video")
+    run_parser.add_argument("--run-id", help="UUID of the run to resume")
     run_parser.add_argument("video", help="path to the source video file")
     run_parser.add_argument(
         "--from-stage", type=int, default=1, help="first stage to run (default: 1)"
@@ -221,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         run_pipeline(
             args.video,
+            run_id=args.run_id,
             from_stage=args.from_stage,
             to_stage=args.to_stage,
             runs_root=args.runs_root,
@@ -234,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
             compression_backend=args.compression_backend,
             compression_model=args.compression_model,
         )
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, OSError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
