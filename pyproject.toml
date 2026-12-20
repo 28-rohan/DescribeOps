@@ -20,7 +20,9 @@ dependencies = [
     "python-dotenv>=1.2.2",
     "sentence-transformers>=5.6.0",
     "accelerate>=1.14.0",
-    "torch>=2.8.0",
+    "torch==2.8.0",
+    "torchaudio==2.8.0",
+    "torchvision==0.23.0",
     "chromadb>=1.5.9",
     "fastapi>=0.139.0",
     "uvicorn[standard]>=0.50.0",
@@ -44,6 +46,8 @@ packages = ["describeops"]
 # newest prebuilt wheel available for this torch version and is backward
 # compatible with newer drivers).
 torch = { index = "pytorch-cu129" }
+torchaudio = { index = "pytorch-cu129" }
+torchvision = { index = "pytorch-cu129" }
 
 [[tool.uv.index]]
 name = "pytorch-cu129"
