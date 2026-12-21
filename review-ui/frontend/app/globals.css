@@ -804,3 +804,8 @@ dialog::backdrop {
     padding: 9px 16px;
   }
 }
+@media (max-width: 630px) {
+  .ruler span:nth-child(even) {
+    display: none;
+  }
+}
