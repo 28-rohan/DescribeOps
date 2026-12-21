@@ -238,6 +238,35 @@ def _recent_match(desc: str, shot_index: int, candidates: list[dict]) -> str | N
     return matches[0] if len(matches) == 1 else None
 
 
+def _across_cut(scene, previous, registry, desc, model, db_path):
+    """Check a unique, conflicting hair label against the two sides of a cut."""
+    role, hair = _traits(desc)
+    if (not previous or not role or not hair or hair == "bald"
+            or len(scene["entities"]) != 1 or not scene.get("frame_paths")
+            or not previous.get("frame_paths") or scene["shot_index"] != previous["shot_index"] + 1):
+        return None
+    candidates = [
+        e for e in registry if e["mentions"][-1]["shot_index"] == previous["shot_index"]
+        and _traits(e["mentions"][-1]["desc"])[0] == role
+    ]
+    if len(candidates) != 1:
+        return None
+    other = _traits(candidates[0]["mentions"][-1]["desc"])[1]
+    if not other or other in ("bald", hair):
+        return None
+    answer = llm_client.describe_image(
+        stage="s07_visual_match", model=model,
+        image_path=[previous["frame_paths"][-1], scene["frame_paths"][0]],
+        prompt=(f"Is the {role} in the first frame the same character as the {role} "
+                "in the second frame? Compare face, hairstyle and clothes. "
+                "Answer only yes if clearly the same, otherwise no."),
+        max_tokens=5, backend="local", db_path=db_path,
+    )
+    if answer.strip().lower().strip(".!") == "yes":
+        return candidates[0]["entity_id"]
+    return None
+
+
 def run(
     run_dir: str | Path,
     backend: str = "local",
@@ -283,7 +312,7 @@ def run(
     resolution_errors: list[dict[str, Any]] = []
     next_id = 1
 
-    for scene in scenes_data["scenes"]:
+    for offset, scene in enumerate(scenes_data["scenes"]):
         if "error" in scene:
             continue
 
@@ -305,6 +334,10 @@ def run(
             if sum(_label(e["canonical_desc"]) == _label(desc) for e in available) > 1:
                 available = []
             matched_id = _recent_match(desc, shot_index, available)
+            if not matched_id and offset and backend == "local":
+                matched_id = _across_cut(
+                    scene, scenes_data["scenes"][offset - 1], registry, desc, model, db_path
+                )
             if not matched_id and available:
                 query = vector(_entity_text(desc, attributes))
                 scored = []

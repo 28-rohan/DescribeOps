@@ -286,3 +286,9 @@ def test_interaction_fallback_does_not_assert_contact():
     result = s06_scenes._reconcile("A man grabs the child.", details)
     assert "grabs" not in result["description"]
     assert result["review_reason"] == "uncertain physical interaction"
+
+
+def test_movement_scale_guides_prompt_without_assuming_direction():
+    assert "size or distance" in s06_scenes._visual_prompt({"peak_change": .8}, 10, [], True)
+    localized = {"peak_change": .06, "intervals": [{"aligned": True}]}
+    assert "stable background" in s06_scenes._visual_prompt(localized, 10, [], True)

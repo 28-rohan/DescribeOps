@@ -64,6 +64,20 @@ _SPECULATIVE = re.compile(
 def _visual_prompt(motion: dict, budget: int, dialogue: list[str], temporal: bool) -> str:
     if not temporal or motion.get("peak_change", 1) < 0.012:
         task = "Describe the main visible subject and a distinctive detail. Avoid inferring motion."
+    elif motion.get("peak_change", 0) > 0.65:
+        task = (
+            "Compare these successive views of one scene. Identify the subject by appearance. "
+            "How does its apparent size or distance change? Describe what fills the view at the end. "
+            "If scale does not change, give the main visible movement instead."
+        )
+    elif motion.get("peak_change", 1) < 0.1 and all(
+        pair["aligned"] for pair in motion.get("intervals", [])
+    ):
+        task = (
+            "Look at the moving subjects against the stable background in these successive frames. "
+            "Describe who or what moves and where. Refer to groups collectively. "
+            "Do not guess exact counts or directions."
+        )
     else:
         task = (
             "These are successive moments of ONE shot. Compare the beginning with the end. "
@@ -225,6 +239,7 @@ def _describe_shot(
         "sample_times": shot.get("sample_times", []),
         "dialogue": dialogue,
         "motion": motion,
+        "frame_paths": shot.get("frame_paths", []),
     }
 
     text = llm_client.describe_image(

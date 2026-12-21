@@ -278,3 +278,17 @@ def test_null_response_is_no_match_and_wrong_type_is_repairable():
     assert s07_continuity._parse_match_response("null", {"one"}) is None
     with pytest.raises(ValueError):
         s07_continuity._parse_match_response("[]", {"one"})
+
+
+@pytest.mark.parametrize("response, expected", [("Yes.", True), ("uncertain", False), ("No", False)])
+def test_visual_check_only_for_unique_adjacent_candidate(tmp_path, monkeypatch, response, expected):
+    old = {"frame_paths": ["first", "last"], "shot_index": 0}
+    new = {"frame_paths": ["next", "end"], "shot_index": 1, "entities": [{}]}
+    registry = [{"entity_id": "one", "mentions": [{"shot_index": 0, "desc": "black-haired man"}]}]
+    calls = []
+    monkeypatch.setattr(llm_client, "describe_image", lambda **kw: calls.append(kw) or response)
+    args = ("brown-haired man", "model", tmp_path / "db")
+    assert bool(s07_continuity._across_cut(new, old, registry, *args)) == expected
+    assert calls[0]["image_path"] == ["last", "next"]
+    assert s07_continuity._across_cut(new, old, registry * 2, *args) is None
+    assert len(calls) == 1
