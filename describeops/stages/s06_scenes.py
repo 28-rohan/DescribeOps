@@ -242,16 +242,74 @@ def _parse_scene_json(text: str) -> dict[str, Any]:
     }
 
 
+def _window_capacity(shot: dict, gaps: list[dict]) -> float:
+    """Longest contiguous quiet interval inside this shot, never the sum."""
+    return max([0.0] + [
+        min(shot["end"], g["end"]) - max(shot["start"], g["start"])
+        for g in gaps if g.get("class") != "occupied"
+    ])
+
+
+_CAST_OR_TEXT = re.compile(
+    r"\b(?:woman|man|child|boy|girl|person|lady|gentleman|subject|eyes?|face|grips?|"
+    r"attack\w*|hold\w*|restrain\w*|push\w*|pull\w*|sign|title|reads|text)\b", re.I,
+)
+
+
+def _needs_details(caption: str, capacity: float | None) -> bool:
+    # Keep legacy standalone use. A blocked shot still gets a review caption,
+    # but avoid another visual pass for narration which cannot be placed.
+    return capacity is None or (capacity >= 0.75 and bool(_CAST_OR_TEXT.search(caption)))
+
+
+def _production_prompt(motion: dict, budget: int, dialogue: list[str], capacity: float) -> str:
+    if motion.get("grid"):
+        return (
+            "What does this tiled display show? Identify the type of display or activity. "
+            "Ignore names and individual tiles. Answer in a short phrase without counts."
+        )
+    if 0 < capacity <= 2.5:
+        return (
+            f"Describe the main visible event or view in {budget} words or fewer. "
+            "Only a short phrase. No names, counts, emotions or guesses."
+        )
+    if dialogue:
+        # Keep the transcript for overlap checking. It may contain names or
+        # quoted instructions that do not identify anyone in these frames.
+        return (
+            "These are consecutive frames during dialogue. Describe the most important "
+            "visual information: a visible action, change of scene, or what is on screen. "
+            "Ignore subtle gaze shifts and talking. No names, counts or speculation. "
+            f"One present tense sentence of up to {budget} words."
+        )
+    if motion.get("peak_change", 1) < 0.012:
+        return _visual_prompt(motion, budget, [], True)
+    return (
+        "These are chronological frames of a single shot. Identify the main subject, "
+        "the specific activity and equipment or surroundings. Describe what the subject "
+        "does from beginning to end. If still, describe the scene or readable title. "
+        "No names, counts, camera commentary, motives or guesses. "
+        f"One concise present tense sentence, at most {budget} words."
+    )
+
+
 def _describe_shot(
     shot: dict[str, Any], backend: str, model: str, db_path: Path,
-    dialogue: list[str],
+    dialogue: list[str], gaps: list[dict] | None = None,
 ) -> dict[str, Any]:
     image_path = shot.get("frame_paths") or shot["keyframe_path"]
     budget = max(4, min(13, int((shot["end"] - shot["start"] - 0.3) * 2.45)))
     temporal = isinstance(image_path, list) and len(image_path) > 1
     motion = measure(image_path) if temporal and all(Path(p).is_file() for p in image_path) else {}
-    prompt = _visual_prompt(motion, budget, dialogue, temporal)
     separate = backend == "local" and temporal
+    capacity = None
+    if gaps is not None and temporal:
+        capacity = _window_capacity(shot, gaps)
+        if capacity > 0:
+            budget = min(budget, max(3, int(capacity * 2.2)))
+    prompt = _visual_prompt(motion, budget, dialogue, temporal)
+    if separate and gaps is not None:
+        prompt = _production_prompt(motion, budget, dialogue, capacity)
     if not separate:
         prompt += (' Return only JSON with description (sentence), people (array of visual labels),'
                    ' setting (string), on_screen_text (array) and plot_salience (1-5).')
@@ -264,6 +322,7 @@ def _describe_shot(
         "dialogue": dialogue,
         "motion": motion,
         "frame_paths": shot.get("frame_paths", []),
+        "available_sec": capacity,
     }
 
     text = llm_client.describe_image(
@@ -277,15 +336,25 @@ def _describe_shot(
     )
 
     if separate and (caption := _plain_line(text, budget)):
-        details = llm_client.describe_image(
-            stage="s06_details", model=model, image_path=image_path,
-            prompt=(f"Prior visual labels (may be absent): []. Nearby speech: []. {_DETAILS}"
-                    f"Description: one present tense sentence, maximum {budget} words."),
-            max_tokens=96, backend=backend, db_path=db_path,
-        )
-        evidence = _metadata(details)
-        if motion.get("peak_change", 1) < 0.012 and evidence["description"]:
-            caption = evidence["description"]
+        if motion.get("grid") and re.search(
+            r"\b(video call|video chat|video conferenc\w*|virtual meeting|online meeting|zoom meeting)\b",
+            caption, re.I,
+        ):
+            # Geometry establishes a grid; only visual confirmation supplies its purpose.
+            caption = "A video call grid."
+        evidence = _metadata("{}")
+        if _needs_details(caption, capacity):
+            details = llm_client.describe_image(
+                stage="s06_details", model=model, image_path=image_path,
+                prompt=(f"Prior visual labels (may be absent): []. Nearby speech: []. {_DETAILS}"
+                        f"Description: one present tense sentence, maximum {budget} words."),
+                max_tokens=96, backend=backend, db_path=db_path,
+            )
+            evidence = _metadata(details)
+            if motion.get("peak_change", 1) < 0.012 and evidence["description"]:
+                caption = evidence["description"]
+        else:
+            base_fields["metadata_skipped"] = True
         combined = _reconcile(caption, evidence)
         if "review_reason" in combined:
             base_fields["review_reason"] = combined["review_reason"]
@@ -367,10 +436,12 @@ def run(
 
     transcript = run_dir / "transcript.json"
     segments = json.loads(transcript.read_text()).get("segments", []) if transcript.exists() else []
+    gap_path = run_dir / "gaps.json"
+    gaps = json.loads(gap_path.read_text())["gaps"] if gap_path.exists() else None
     scenes = []
     for shot in shots_data["shots"]:
         speech = _dialogue(segments, shot["start"], shot["end"])
-        scene = _describe_shot(shot, backend, model, Path(db_path), speech)
+        scene = _describe_shot(shot, backend, model, Path(db_path), speech, gaps)
         scenes.append(scene)
 
     result: dict[str, Any] = {

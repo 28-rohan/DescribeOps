@@ -602,6 +602,23 @@ export default function Studio({
             {p.dropped.map((a) => (
               <p key={a.shot_index}>
                 Shot {a.shot_index + 1} · {a.reason}
+                {a.text && (
+                  <>
+                    <br />
+                    {a.text}{" "}
+                    <button
+                      disabled={!!busy}
+                      onClick={() => {
+                        if (!pick()) return;
+                        update(a.text ?? "");
+                        move(a.anchor_time ?? now);
+                        setNote("Choose a speech-free gap before saving.");
+                      }}
+                    >
+                      Use as draft
+                    </button>
+                  </>
+                )}
               </p>
             ))}
           </details>

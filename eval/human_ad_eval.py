@@ -14,7 +14,7 @@ similarity" and "Event coverage" metrics:
   before it matters," the same completion-before-anchor rule the solver
   itself enforces (plan §2, rule 3).
 
-Only candidate placements that complete in time are considered for the
+Only candidate placements that start inside the event and complete in time are considered for the
 best-match search; a placement that would only "match" after the event
 has already passed isn't a real match for coverage purposes, even if
 its text is semantically closest.
@@ -85,7 +85,9 @@ def score_against_human_ad(schedule: dict[str, Any], reference: dict[str, Any]) 
     for event in reference["events"]:
         event_embedding = _embed(event["text"])
         in_time_candidates = [
-            (i, p) for i, p in enumerate(placements) if p["start"] + p["duration"] <= event["end_sec"]
+            (i, p) for i, p in enumerate(placements)
+            if event["begin_sec"] <= p["start"]
+            and p["start"] + p["duration"] <= event["end_sec"] + 1e-6
         ]
 
         best_index: int | None = None

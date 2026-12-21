@@ -24,7 +24,7 @@ Output JSON (`drafts.json`), all timestamps float seconds from video start::
                 "text": str,
                 "anchor_time": float,       # shot start, see valid_window for deadline
                 "priority": int,            # 1-5, plot_salience + event-type bonus
-                "min_duration": float,      # seconds, measured via Kokoro TTS
+                "min_duration": float | None,  # None only for speech-blocked shots
                 "valid_window": {"earliest": float, "latest": float}
             }
         ],
@@ -200,7 +200,10 @@ def run(
             continue
 
         anchor_time = scene["start"]
-        min_duration = tts.measure_duration(text)
+        # Keep reviewable text for fully speech-covered shots. No duration
+        # estimate is substituted for actual synthesis.
+        blocked = scene.get("available_sec") == 0
+        min_duration = None if blocked else tts.measure_duration(text)
 
         # Prefer the actual action window for temporal scenes. The scheduler
         # can still widen a window if no in-shot placement or repair fits.
@@ -212,6 +215,7 @@ def run(
                 "anchor_time": anchor_time,
                 "priority": priority,
                 "min_duration": min_duration,
+                "in_shot_only": scene.get("available_sec") is not None,
                 "valid_window": {
                     "earliest": anchor_time if temporal else max(0.0, anchor_time - _LOOKBACK_SECONDS),
                     "latest": scene["end"] if temporal or anchor_time == 0 else anchor_time,
@@ -226,6 +230,10 @@ def run(
         "model": model,
         "drafts": drafts,
         "draft_errors": draft_errors,
+        "scene_errors": [
+            {"shot_index": s["shot_index"], "error": s["error"]}
+            for s in scenes_data["scenes"] if "error" in s
+        ],
     }
 
     (run_dir / "drafts.json").write_text(json.dumps(result, indent=2))

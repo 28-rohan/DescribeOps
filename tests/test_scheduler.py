@@ -496,3 +496,17 @@ def test_millisecond_delay_cannot_round_into_protected_time():
     placed = _placements_by_shot(scheduler.solve(drafts, [_gap(0.1501, 4)]))
     assert placed[0]["start"] == 0.151
     assert placed[1]["start"] == 1.402
+
+
+def test_temporal_shot_cannot_relocate_into_earlier_scene():
+    d = dict(_draft(2, "The door opens.", 5, 3, 2, 5, 8), in_shot_only=True)
+    result = scheduler.solve([d], [_gap(2, 5)])
+    assert not result["placements"]
+    assert "in shot" in result["dropped"][0]["reason"]
+
+
+def test_blocked_draft_skips_repair_callbacks():
+    d = dict(_draft(1, "A bus stops.", 2, 1, None, 2, 4), in_shot_only=True)
+    result = scheduler.solve([d], [], compress_fn=pytest.fail, measure_fn=pytest.fail)
+    assert len(result["dropped"]) == 1
+    assert result["trace"][0]["step"] == "drop"

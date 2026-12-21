@@ -255,6 +255,11 @@ def solve(
         text = draft["text"]
         duration = draft["min_duration"]
         window = dict(draft["valid_window"])
+        if draft.get("in_shot_only") and duration is None:
+            reason = "no speech-free interval in shot"
+            dropped.append({"shot_index": shot_index, "reason": reason})
+            trace.append({"shot_index": shot_index, "step": "drop", "detail": reason})
+            continue
 
         placed = _try_place(shot_index, text, duration, window, working_gaps)
         if placed is not None:
@@ -440,6 +445,11 @@ def solve(
                     continue
 
         # --- relocate ---
+        if draft.get("in_shot_only"):
+            reason = "no fitting speech-free interval in shot"
+            dropped.append({"shot_index": shot_index, "reason": reason})
+            trace.append({"shot_index": shot_index, "step": "drop", "detail": reason})
+            continue
         widened_window = _widen_window(window)
         placed = _try_place(shot_index, text, duration, widened_window, working_gaps)
         if placed is not None:

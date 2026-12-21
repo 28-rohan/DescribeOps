@@ -163,3 +163,11 @@ def test_run_missing_schedule_raises(tmp_path):
 
     with pytest.raises(FileNotFoundError):
         human_ad_eval.run(tmp_path, reference_path)
+
+
+def test_prior_unrelated_scene_cannot_get_later_credit():
+    result = human_ad_eval.score_against_human_ad(
+        _schedule([_placement(0, 1, 1, "sintel battles the bandit")]),
+        _reference([_event("later", 8, 10, "sintel battles the bandit")]),
+    )
+    assert result["event_coverage_rate"] == 0

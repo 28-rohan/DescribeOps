@@ -225,3 +225,16 @@ def test_drafting_excludes_future_character_state(run_dir_basic, monkeypatch):
     calls = _patch_backends(monkeypatch)
     s08_drafts.run(run_dir_basic)
     assert "injured later" not in calls[0]["messages"][0]["content"]
+
+
+def test_speech_blocked_caption_is_kept_without_tts(run_dir_basic, monkeypatch):
+    path = run_dir_basic / "scenes.json"
+    data = json.loads(path.read_text())
+    data["scenes"][0]["available_sec"] = 0
+    path.write_text(json.dumps(data))
+    _patch_backends(monkeypatch)
+    measured = []
+    monkeypatch.setattr(tts, "measure_duration", lambda text: measured.append(text) or 1.25)
+    drafts = s08_drafts.run(run_dir_basic)["drafts"]
+    assert drafts[0]["text"] and drafts[0]["min_duration"] is None
+    assert measured == [drafts[1]["text"], drafts[2]["text"]]

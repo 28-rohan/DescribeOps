@@ -310,3 +310,28 @@ def test_group_direction_needs_individual_tracks():
 def test_shot_size_is_not_an_action():
     assert s06_scenes._plain_line("A cat. Close-up of nose. It steps forward.") == "A cat. It steps forward."
     assert s06_scenes._plain_line("A door closes. Someone steps away.") == "A door closes."
+
+
+def test_gap_capacity_clips_each_interval_separately():
+    gaps = [{"start": 0, "end": 5}, {"start": 6, "end": 9}]
+    assert s06_scenes._window_capacity({"start": 4, "end": 8}, gaps) == 2
+    assert s06_scenes._window_capacity({"start": 5, "end": 6}, gaps) == 0
+    assert not s06_scenes._needs_details("The woman sits.", 0)
+    assert s06_scenes._needs_details("The woman sits.", 3)
+
+
+def test_dialogue_names_are_not_exposed_to_visual_inference():
+    prompt = s06_scenes._production_prompt({}, 10, ["Hello, Robin."], 5)
+    assert "Robin" not in prompt
+    assert "No names" in prompt
+
+
+def test_grid_needs_visual_confirmation(monkeypatch, tmp_path):
+    shot = {"shot_index": 0, "start": 0, "end": 4, "keyframe_path": "b.jpg",
+            "frame_paths": [str(__file__)] * 3}
+    monkeypatch.setattr(s06_scenes, "measure", lambda _: {"grid": True})
+    for answer, expected in [("Video call with eight tiles.", "A video call grid."),
+                             ("Tiled wall.", "Tiled wall.")]:
+        monkeypatch.setattr(llm_client, "describe_image", lambda **kw: answer)
+        scene = s06_scenes._describe_shot(shot, "local", "test", tmp_path / "db", [], [])
+        assert scene["description"] == expected

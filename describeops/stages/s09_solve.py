@@ -81,6 +81,14 @@ def run(
         measure_fn=measure_fn,
     )
 
+    # Make unscheduled narration editable even when no gap fits the shot.
+    by_shot = {d["shot_index"]: d for d in drafts_data["drafts"]}
+    for missed in solved["dropped"]:
+        draft = by_shot[missed["shot_index"]]
+        missed.update(text=draft["text"], anchor_time=draft["anchor_time"])
+    for failure in drafts_data.get("draft_errors", []) + drafts_data.get("scene_errors", []):
+        solved["dropped"].append({"shot_index": failure["shot_index"], "reason": failure["error"]})
+
     result: dict[str, Any] = {
         "video_id": drafts_data["video_id"],
         "source_path": drafts_data["source_path"],

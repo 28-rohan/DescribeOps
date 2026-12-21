@@ -24,3 +24,11 @@ def test_detects_return_to_start(tmp_path):
     assert measured["peak_change"] > .1
     assert motion.measure(paths[:1]) == {}
 
+
+
+def test_rectangles_must_form_multiple_rows_and_columns():
+    gray = np.zeros((400, 640), dtype=np.uint8)
+    for y in [40, 190]:
+        for x in (40, 200, 360, 520):
+            cv2.rectangle(gray, (x, y), (x + 100, y + 100), 255, -1)
+        assert motion.has_grid(gray) == (y == 190)

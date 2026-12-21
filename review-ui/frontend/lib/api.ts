@@ -16,7 +16,7 @@ export type Project = {
   frames: number;
   placements: Row[];
   gaps: { start: number; end: number; class: string }[];
-  dropped: { shot_index: number; reason: string }[];
+  dropped: { shot_index: number; reason: string; text?: string; anchor_time?: number }[];
 };
 export const root = (id: string) => "/api/runs/" + encodeURIComponent(id);
 export async function api<T>(path: string, data?: unknown): Promise<T> {

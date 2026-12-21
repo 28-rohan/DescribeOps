@@ -135,3 +135,16 @@ def test_solve_is_rerunnable(run_dir_basic):
     second = s09_solve.run(run_dir_basic)
 
     assert first == second
+
+
+def test_no_room_keeps_caption_for_review(run_dir_basic):
+    p = run_dir_basic / "drafts.json"
+    data = json.loads(p.read_text())
+    data["drafts"][0].update(in_shot_only=True, min_duration=None)
+    data["scene_errors"] = [{"shot_index": 1, "error": "invalid scene"}]
+    p.write_text(json.dumps(data))
+    result = s09_solve.run(run_dir_basic)
+    assert not result["placements"]
+    assert result["dropped"][0]["text"] == "a description"
+    assert result["dropped"][0]["anchor_time"] == 4
+    assert result["dropped"][1]["reason"] == "invalid scene"
