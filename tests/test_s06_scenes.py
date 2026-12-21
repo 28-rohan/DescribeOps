@@ -233,3 +233,19 @@ def test_recheck_does_not_repeat_guess(run_dir_with_shots, monkeypatch, replacem
 def test_motion_selects_task():
     assert "Avoid inferring motion" in s06_scenes._visual_prompt({"peak_change": 0}, 8, [], True)
     assert "Compare" in s06_scenes._visual_prompt({"peak_change": .25}, 8, [], True)
+
+
+def test_crowd_overflow_retry_does_not_copy_boxes(run_dir_with_shots, monkeypatch):
+    calls = []
+
+    def describe(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return '{"people":[{"position":[50,70,80'
+        return '{"description":"People cross the street."}'
+
+    monkeypatch.setattr(llm_client, "describe_image", describe)
+    scene = s06_scenes.run(run_dir_with_shots)["scenes"][0]
+    assert scene["description"] == "People cross the street."
+    assert "position" not in calls[1]["prompt"]
+    assert calls[0]["image_path"] == calls[1]["image_path"]

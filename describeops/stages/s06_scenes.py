@@ -37,7 +37,7 @@ Output JSON (`scenes.json`), all timestamps float seconds from video start::
 Qwen2.5-VL needs firmer JSON-schema prompting than a frontier model (a
 known limitation of naive per-scene VLM pipelines, worth a writeup
 section per plan §2). A malformed response gets one repair attempt
-(re-prompted with the parse error and the bad output); if that also
+(a fresh caption-only request without the bad output). If that also
 fails to parse, the shot's entry carries an `"error"` key instead of
 scene fields, so continuity resolution (S7) can skip it without the
 whole stage failing.
@@ -78,8 +78,8 @@ def _visual_prompt(motion: dict, budget: int, dialogue: list[str], temporal: boo
     return (
         f"{task} Only describe what is directly visible. No guesses about feelings, causes, "
         f"relationships or contact.{speech} Write a short audio description in present tense "
-        f"({budget} words maximum). List only clearly visible people by hair or clothing, "
-        "once per person, no names. Use empty arrays if absent. "
+        f"({budget} words maximum). For people, use short strings with hair or clothing, "
+        "only distinct main characters. Use [] for crowds or none. No coordinates or names. "
         'Return only JSON: {"description":"...","people":[],"setting":"...","on_screen_text":[]}.'
     )
 
@@ -196,11 +196,11 @@ def _describe_shot(
 
     try:
         scene = _parse_scene_json(text)
-    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+    except (json.JSONDecodeError, TypeError, ValueError):
         repair_prompt = (
-            f"{prompt}\n\nYour previous response could not be parsed as JSON "
-            f"(error: {exc}). Previous response:\n{text}\n\n"
-            "Reply again with ONLY the corrected JSON object."
+            "Your previous response could not be parsed as JSON. "
+            f"Compare these frames. Describe the visible subject and action in {budget} words. "
+            'Return only this JSON object with the sentence filled in: {"description":"..."}'
         )
         repaired_text = llm_client.describe_image(
             stage="s06_scenes",
