@@ -249,3 +249,26 @@ def test_crowd_overflow_retry_does_not_copy_boxes(run_dir_with_shots, monkeypatc
     assert scene["description"] == "People cross the street."
     assert "position" not in calls[1]["prompt"]
     assert calls[0]["image_path"] == calls[1]["image_path"]
+
+
+def test_placeholder_not_accepted_as_description():
+    with pytest.raises(ValueError):
+        s06_scenes._parse_scene_json('{"description":"..."}')
+    assert not s06_scenes._plain_line("...")
+
+
+def test_caption_independent_of_metadata(monkeypatch, tmp_path):
+    responses = iter(["Caption: A cyclist pedals uphill.", "invalid metadata"])
+    monkeypatch.setattr(llm_client, "describe_image", lambda **kw: next(responses))
+    shot = {"shot_index": 0, "start": 0, "end": 4, "keyframe_path": "b.jpg",
+            "frame_paths": ["a.jpg", "b.jpg", "c.jpg"]}
+    result = s06_scenes._describe_shot(shot, "local", "test", tmp_path / "db", [])
+    assert result["description"] == "A cyclist pedals uphill."
+    assert result["entities"] == []
+
+
+def test_metadata_people_and_text_stay_separate():
+    data = s06_scenes._metadata("People: man in green; woman in gray\nSetting: train station\nText: Exit")
+    assert data["people"] == ["man in green", "woman in gray"]
+    assert data["on_screen_text"] == ["Exit"]
+    assert s06_scenes._metadata("People: None.")["people"] == []

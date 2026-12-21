@@ -36,6 +36,18 @@ S2 keeps the midpoint and samples three frames per shot, five for shots of at le
 
 A final fragment shorter than 250 ms joins the preceding narration window. Inspect `motion.intervals` and `review_reason` in `scenes.json`. A speculative phrase can trigger one fresh visual check. If that check is inconclusive, the candidate stays in the scene record for review and is excluded from automatic narration. This is appearance-based continuity and can confuse similar-looking people. Check identity, motion and timing in Studio, especially when the scheduler has to move a line. Inspect `scenes.json`, `entities.json` and `timings.json` for details. Timings cover the latest CLI invocation.
 
+### Compare generation runs
+
+Run the same clips in the same order in a fresh process on each revision.
+
+```sh
+uv run python -m eval.benchmark first.mp4 second.mp4 third.mp4
+```
+
+Each run under `runs/benchmarks` gets a `benchmark.json` with elapsed seconds, peak PyTorch allocation, model calls, scene failures, placements and export status. Compare matching project IDs. The first clip includes model loading and later clips reuse loaded models. A completed run can contain no narration. Check the placed lines against visible events and record unsupported claims separately from missed events.
+
+Local multi-frame inference asks for a plain caption separately from character and setting metadata. This costs an additional visual pass but lets a caption survive malformed metadata. A fresh prompt can recover malformed scene JSON. Names and details from previous shots are excluded from the initial caption request.
+
 ### Cloud inference
 
 To use Gemini instead, set `GEMINI_API_KEY` in your environment or local `.env` and run the following command. For Claude use `ANTHROPIC_API_KEY` and replace all four `gemini` values with `claude`. Cloud backends send frames or text, potentially including nearby dialogue, to the selected provider and may incur charges.
