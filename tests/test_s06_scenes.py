@@ -305,3 +305,8 @@ def test_group_direction_needs_individual_tracks():
     data = s06_scenes._metadata("{}")
     result = s06_scenes._reconcile("vehicles move from right to left.", data)
     assert result["description"] == "Vehicles move."
+
+
+def test_shot_size_is_not_an_action():
+    assert s06_scenes._plain_line("A cat. Close-up of nose. It steps forward.") == "A cat. It steps forward."
+    assert s06_scenes._plain_line("A door closes. Someone steps away.") == "A door closes."

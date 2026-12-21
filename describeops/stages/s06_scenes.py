@@ -96,7 +96,7 @@ def _visual_prompt(motion: dict, budget: int, dialogue: list[str], temporal: boo
 
 
 _MOVEMENT = re.compile(
-    r"\b(?:moves?|approaches?|turns?|walks?|runs?|opens?|closes?|rises?|falls?|"
+    r"\b(?:moves?|approaches?|turns?|walks?|runs?|opens?|closes?(?![- ](?:up|view|shot|look)\b)|rises?|falls?|"
     r"climbs?|jumps?|enters?|leaves?|crosses|steps?|reaches?|rolls?|lifts?|flies|drives?)\b",
     re.I,
 )
