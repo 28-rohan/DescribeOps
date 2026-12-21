@@ -57,7 +57,12 @@ def _detect_scenes(
     scene_list = detect(str(video_path), ContentDetector())
     if not scene_list:
         return [(0.0, fallback_duration)]
-    return [(start.seconds, end.seconds) for start, end in scene_list]
+    shots = [(start.seconds, end.seconds) for start, end in scene_list]
+    # ContentDetector can leave a flash-length tail at EOF. Keep its time
+    # in the preceding narration window instead of narrating it in isolation.
+    if len(shots) > 1 and shots[-1][1] - shots[-1][0] < 0.25:
+        shots[-2:] = [(shots[-2][0], shots[-1][1])]
+    return shots
 
 
 def _extract_keyframe(video_path: Path, time_sec: float, output_path: Path) -> None:

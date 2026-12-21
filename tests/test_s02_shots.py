@@ -126,3 +126,14 @@ def test_temporal_sampling_is_bounded_and_ordered(ingested_two_shot_run):
         assert shot["keyframe_path"] == shot["frame_paths"][1]
     assert len(s02_shots._samples(2, 2.05, 24)) == 1
     assert len(s02_shots._samples(2, 120, 24)) == 5
+
+
+@pytest.mark.parametrize("cut, count", [(7.85, 1), (7.5, 2)])
+def test_short_trailing_flash_retains_full_duration(monkeypatch, cut, count):
+    from types import SimpleNamespace
+
+    start, middle, end = [SimpleNamespace(seconds=s) for s in (0, cut, 8)]
+    monkeypatch.setattr(s02_shots, "detect", lambda *args: [(start, middle), (middle, end)])
+    shots = s02_shots._detect_scenes(Path("test.mp4"), 8)
+    assert len(shots) == count
+    assert shots[0][0] == 0 and shots[-1][1] == 8

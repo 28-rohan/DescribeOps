@@ -164,7 +164,7 @@ def test_scenes_is_rerunnable(run_dir_with_shots, monkeypatch):
 
     assert first == second
 
-def test_frame_order_cast_memory_and_bounded_speech(run_dir_with_shots, monkeypatch):
+def test_frame_order_independent_cast_and_bounded_speech(run_dir_with_shots, monkeypatch):
     path = run_dir_with_shots / "shots.json"
     doc = json.loads(path.read_text())
     doc["shots"][0]["frame_paths"] = ["a.jpg", "b.jpg", "c.jpg"]
@@ -182,7 +182,7 @@ def test_frame_order_cast_memory_and_bounded_speech(run_dir_with_shots, monkeypa
     scenes = s06_scenes.run(run_dir_with_shots)["scenes"]
     assert calls[0]["image_path"] == ["a.jpg", "b.jpg", "c.jpg"]
     assert "Wait here." not in calls[0]["prompt"]
-    assert "woman in red" in calls[1]["prompt"]
+    assert "woman in red" not in calls[1]["prompt"]
     assert scenes[1]["dialogue"] == ["Close the gate.", "Wait here."]
     assert "Future reveal." not in calls[1]["prompt"]
 
@@ -211,3 +211,25 @@ def test_nested_cast_retains_maximum_simultaneous_count():
     )
     assert [e["desc"] for e in scene["entities"]] == ["runner", "runner", "child"]
     assert scene["setting"] == "street"
+
+
+@pytest.mark.parametrize("replacement", ["A person turns.", "Possibly a person.", ""])
+def test_recheck_does_not_repeat_guess(run_dir_with_shots, monkeypatch, replacement):
+    def describe(**kw):
+        if kw["stage"] == "s06_check":
+            assert "distress" not in kw["prompt"]
+            return replacement
+        return '{"people":["person"],"description":"A person in distress."}'
+
+    monkeypatch.setattr(llm_client, "describe_image", describe)
+    scene = s06_scenes.run(run_dir_with_shots)["scenes"][0]
+    if replacement == "A person turns.":
+        assert scene["actions"] == [scene["description"]] == [replacement]
+    else:
+        assert scene["error"] == "visual recheck inconclusive"
+        assert "description" not in scene
+
+
+def test_motion_selects_task():
+    assert "Avoid inferring motion" in s06_scenes._visual_prompt({"peak_change": 0}, 8, [], True)
+    assert "Compare" in s06_scenes._visual_prompt({"peak_change": .25}, 8, [], True)

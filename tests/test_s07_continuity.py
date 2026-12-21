@@ -250,3 +250,25 @@ def test_specific_label_reused_but_two_people_in_same_shot_stay_distinct(run_dir
     assert result["shot_entity_map"]["1"] == ["entity_0001", "entity_0002"]
     assert s07_continuity._recent_match("a woman", 2, result["entities"]) is None
     assert s07_continuity._recent_match(person["desc"], 2, result["entities"]) is None
+
+
+def test_reordered_hair_label_and_conflicting_traits(run_dir_with_scenes, monkeypatch):
+    folder = run_dir_with_scenes([
+        (0, [{"desc": "woman with red hair"}]),
+        (1, [{"desc": "red-haired woman"}]),
+        (2, [{"desc": "woman with black hair"}]),
+        (3, [{"desc": "man with red hair"}]),
+        (4, [{"desc": "woman"}]),
+    ])
+    monkeypatch.setattr(s07_continuity, "_embed", lambda _: pytest.fail("unsupported candidate"))
+    mapping = s07_continuity.run(folder)["shot_entity_map"]
+    assert mapping["0"] == mapping["1"]
+    assert len({ids[0] for ids in mapping.values()}) == 4
+
+
+def test_ambiguous_match_stays_unresolved(run_dir_with_scenes, monkeypatch):
+    person = {"desc": "man in blue"}
+    folder = run_dir_with_scenes([(0, [person, person]), (1, [person])])
+    monkeypatch.setattr(s07_continuity, "_embed", lambda _: pytest.fail("ambiguous"))
+    mapping = s07_continuity.run(folder)["shot_entity_map"]
+    assert mapping["1"][0] not in mapping["0"]

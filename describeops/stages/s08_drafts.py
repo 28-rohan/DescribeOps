@@ -181,7 +181,9 @@ def run(
             entity["desc"].casefold() != current["desc"].casefold()
             for entity, current in zip(entity_descs, scene.get("entities", []))
         )
-        if (not text or labels_changed or backend != "local"
+        # A text-only rewrite can reintroduce a previous shot's people and
+        # props. Keep current visual evidence when identity wording varies.
+        if (not text or (labels_changed and "motion" not in scene) or backend != "local"
                 or backend != scenes_data.get("backend") or model != scenes_data.get("model")):
             text = llm_client.complete(
                 stage="s08_drafts", model=model,

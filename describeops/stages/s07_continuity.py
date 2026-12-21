@@ -196,14 +196,41 @@ def _label(text: str) -> str:
     return re.sub(r"^(the|a|an) ", "", " ".join(re.findall(r"\w+", text.casefold())))
 
 
+_HAIR = re.compile(r"\b(black|brown|red|blond|blonde|grey|gray|white|blue|green|pink|purple) hair(?:ed)?\b")
+_PERSON = re.compile(r"\b(woman|man|girl|boy|person)\b")
+
+
+def _traits(text: str) -> tuple[str, str]:
+    label = _label(text)
+    role = _PERSON.search(label)
+    hair = _HAIR.search(label)
+    color = hair[1] if hair else ""
+    if "bald" in label.split():
+        color = "bald"
+    return (role[1] if role else "", {"grey": "gray", "blonde": "blond"}.get(color, color))
+
+
+def _compatible(left: str, right: str) -> bool:
+    a, b = _traits(left), _traits(right)
+    groups = {"woman": "f", "girl": "f", "man": "m", "boy": "m"}
+    if a[0] in groups and b[0] in groups and groups[a[0]] != groups[b[0]]:
+        return False
+    return not (a[1] and b[1] and a[1] != b[1])
+
+
 def _recent_match(desc: str, shot_index: int, candidates: list[dict]) -> str | None:
     # Generic labels ("a man") cannot establish identity on their own.
     label = _label(desc)
     if len(label.split()) < 3:
         return None
-    matches = [e["entity_id"] for e in candidates
-               if _label(e["canonical_desc"]) == label
-               and shot_index - e["mentions"][-1]["shot_index"] <= 3]
+    role, hair = _traits(desc)
+    matches = []
+    for entity in candidates:
+        if shot_index - entity["mentions"][-1]["shot_index"] > 3:
+            continue
+        earlier = entity["canonical_desc"]
+        if _label(earlier) == label or (role and hair and _traits(earlier) == (role, hair)):
+            matches.append(entity["entity_id"])
     return matches[0] if len(matches) == 1 else None
 
 
@@ -262,7 +289,17 @@ def run(
         for entity in scene.get("entities", []):
             desc = entity["desc"]
             attributes = entity.get("attributes", [])
-            available = [e for e in registry if e["entity_id"] not in seen_in_shot]
+            available = [
+                e for e in registry if e["entity_id"] not in seen_in_shot
+                and _compatible(desc, e["canonical_desc"])
+                and _compatible(desc, e["mentions"][-1]["desc"])
+            ]
+            # A generic person label or two identical candidates cannot
+            # establish which individual is on screen.
+            if _label(desc) in {"woman", "man", "person", "child", "boy", "girl"}:
+                available = []
+            if sum(_label(e["canonical_desc"]) == _label(desc) for e in available) > 1:
+                available = []
             matched_id = _recent_match(desc, shot_index, available)
             if not matched_id and available:
                 query = vector(_entity_text(desc, attributes))
