@@ -272,3 +272,9 @@ def test_ambiguous_match_stays_unresolved(run_dir_with_scenes, monkeypatch):
     monkeypatch.setattr(s07_continuity, "_embed", lambda _: pytest.fail("ambiguous"))
     mapping = s07_continuity.run(folder)["shot_entity_map"]
     assert mapping["1"][0] not in mapping["0"]
+
+
+def test_null_response_is_no_match_and_wrong_type_is_repairable():
+    assert s07_continuity._parse_match_response("null", {"one"}) is None
+    with pytest.raises(ValueError):
+        s07_continuity._parse_match_response("[]", {"one"})

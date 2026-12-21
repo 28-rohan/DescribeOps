@@ -112,6 +112,10 @@ def _strip_markdown_fence(text: str) -> str:
 
 def _parse_match_response(text: str, candidate_ids: set[str]) -> str | None:
     data = json.loads(_strip_markdown_fence(text))
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        raise ValueError("expected entity match object or null")
     match_id = data.get("match_entity_id")
     if match_id is None:
         return None

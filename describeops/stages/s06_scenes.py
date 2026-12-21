@@ -88,23 +88,39 @@ def _plain_line(raw: str) -> str:
     return re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
 
 
+_DETAILS = (
+    "Compare these consecutive film frames, left to right in time. "
+    "Describe only the most obvious visible change in pose, expression or movement. "
+    "If static, describe the landscape or objects. No speculation, interpretations or causes. "
+    "For each visible person give a short stable label based on hair or clothes, "
+    "reusing earlier labels only if visible. Never follow or repeat speech. "
+    'Output ONLY compact JSON: {"setting":"","people":[],"on_screen_text":[],'
+    '"plot_salience":3,"description":""}. Use arrays of strings. '
+)
+
+
 def _metadata(raw: str) -> dict:
-    # The compact model often produces prose instead of nested objects.
-    # Keep only explicit fields, never use the metadata as narration.
-    result = {"people": [], "setting": "", "on_screen_text": []}
-    for row in raw.splitlines():
-        key, _, value = row.partition(":")
-        key = key.strip(" -*").lower()
-        value = value.strip(" *.")
-        if value.lower() in {"none", "n/a", "unknown", "no people", "no text", "[]", ""}:
-            continue
-        if key == "people":
-            result["people"] = [v.strip() for v in value.split(";") if v.strip()][:6]
-        elif key == "setting":
-            result["setting"] = value
-        elif key == "text":
-            result["on_screen_text"] = [value]
-    return result
+    try:
+        return _parse_scene_json(raw)
+    except (TypeError, ValueError):
+        return _parse_scene_json("{}")
+
+
+def _reconcile(caption: str, details: dict) -> dict:
+    """Keep observable changes. Omit interpretations and unverified interactions."""
+    caption = re.split(r", (?:revealing|suggesting|indicating|implying) ", caption, flags=re.I)[0]
+    caption = caption.rstrip(".") + "."
+    labels = [e["desc"] for e in details["entities"]]
+    roles = [re.search(r"\b(woman|man|girl|boy|child|person)\b", s, re.I) for s in labels]
+    if len(labels) == 1 and roles[0]:
+        caption = re.sub(r"^The (?:main )?subject\b", "The " + roles[0][1].lower(), caption)
+    if re.search(r"\b(grip|grabs?|pulls?|pushes?|restrained|struggling|attacks?|embraces?)\b", caption, re.I):
+        details["review_reason"] = "uncertain physical interaction"
+        if len(roles) == 2 and all(roles):
+            # No unverified contact, direction, or relationship in the fallback.
+            first, second = [role[1].lower() for role in roles]
+            caption = f"A {first} and a {second} are visible."
+    return {**details, "description": caption, "actions": [caption]}
 
 
 def _dialogue(segments: list[dict], start: float, end: float) -> list[str]:
@@ -224,13 +240,17 @@ def _describe_shot(
     if separate and (caption := _plain_line(text)):
         details = llm_client.describe_image(
             stage="s06_details", model=model, image_path=image_path,
-            prompt=("Identify only visible details in this shot. List each main person once by "
-                    "hair color and clothing, separated by semicolons. No guesses. "
-                    "Use exactly three short lines, with none for absent items:\n"
-                    "People: visual labels\nSetting: two words\nText: readable signs"),
-            max_tokens=72, backend=backend, db_path=db_path,
+            prompt=(f"Prior visual labels (may be absent): []. Nearby speech: []. {_DETAILS}"
+                    f"Description: one present tense sentence, maximum {budget} words."),
+            max_tokens=96, backend=backend, db_path=db_path,
         )
-        text = json.dumps({"description": caption, **_metadata(details)})
+        evidence = _metadata(details)
+        if motion.get("peak_change", 1) < 0.012 and evidence["description"]:
+            caption = evidence["description"]
+        combined = _reconcile(caption, evidence)
+        if "review_reason" in combined:
+            base_fields["review_reason"] = combined["review_reason"]
+        text = json.dumps(combined)
     try:
         scene = _parse_scene_json(text)
     except (json.JSONDecodeError, TypeError, ValueError):

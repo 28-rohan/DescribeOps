@@ -268,7 +268,21 @@ def test_caption_independent_of_metadata(monkeypatch, tmp_path):
 
 
 def test_metadata_people_and_text_stay_separate():
-    data = s06_scenes._metadata("People: man in green; woman in gray\nSetting: train station\nText: Exit")
-    assert data["people"] == ["man in green", "woman in gray"]
+    data = s06_scenes._metadata('{"people":["man in green","woman in gray"],"on_screen_text":["Exit"]}')
+    assert len(data["entities"]) == 2
     assert data["on_screen_text"] == ["Exit"]
-    assert s06_scenes._metadata("People: None.")["people"] == []
+    assert s06_scenes._metadata("broken")["entities"] == []
+
+
+def test_reconcile_observable_motion_without_interpretation():
+    details = s06_scenes._metadata('{"people":["a woman in a hat"]}')
+    result = s06_scenes._reconcile("The subject nods, suggesting agreement.", details)
+    assert result["description"] == "The woman nods."
+    assert result["actions"] == ["The woman nods."]
+
+
+def test_interaction_fallback_does_not_assert_contact():
+    details = s06_scenes._metadata('{"people":["a man in blue", "a child"]}')
+    result = s06_scenes._reconcile("A man grabs the child.", details)
+    assert "grabs" not in result["description"]
+    assert result["review_reason"] == "uncertain physical interaction"
