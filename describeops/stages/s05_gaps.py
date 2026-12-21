@@ -199,13 +199,15 @@ def run(run_dir: str | Path) -> dict[str, Any]:
     usable_gaps = _pad_and_filter(raw_gaps)
 
     samples = load_pcm16_mono(audio_path)
-    stub_broken_torchcodec()
-    # Reserve GPU memory for the resident 4-bit Qwen model in S6-S9.
-    classifier = transformers.pipeline("audio-classification", model=_AST_MODEL, device=-1)
+    silent = transcript.get("digital_silence") and samples.size and not samples.any()
+    if usable_gaps and not silent:
+        stub_broken_torchcodec()
+        # Reserve GPU memory for the resident 4-bit Qwen model in S6-S9.
+        classifier = transformers.pipeline("audio-classification", model=_AST_MODEL, device=-1)
 
     gaps = []
     for start, end, usable_duration in usable_gaps:
-        gap_class = _classify_gap(classifier, samples, start, end)
+        gap_class = "clear" if silent else _classify_gap(classifier, samples, start, end)
         gaps.append(
             {
                 "start": start,
@@ -224,6 +226,7 @@ def run(run_dir: str | Path) -> dict[str, Any]:
         "padding_sec": _PADDING_SEC,
         "min_usable_duration_sec": _MIN_USABLE_DURATION_SEC,
         "gaps": gaps,
+        "synthetic_silence": speech_map.get("synthetic_silence", False),
     }
 
     (run_dir / "gaps.json").write_text(json.dumps(result, indent=2))

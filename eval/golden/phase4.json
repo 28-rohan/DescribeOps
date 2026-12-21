@@ -2,7 +2,7 @@
   "note": "Manual event checks paraphrased and aligned to the test copies. No reference text goes to generation. Credit a visible event once if a matching description is spoken during its window. Separately inspect drafts, missed events and false claims.",
   "ian": {
     "source": "https://www.w3.org/WAI/people-use-web/user-stories/story-two/",
-    "clip": "W3C Ian, seconds 10–75. Visual transcript aligned with publisher captions and picture cuts.",
+    "clip": "W3C Ian, seconds 10\u201375. Visual transcript aligned with publisher captions and picture cuts.",
     "events": [
       [
         0,
@@ -133,6 +133,37 @@
         65.03,
         73,
         "Pale text appears on a dark background."
+      ]
+    ]
+  },
+  "train": {
+    "source": "https://catalog.afi.com/Catalog/moviedetails/31841",
+    "clip": "The Great Train Robbery (1903), first 150 seconds of Wikimedia Commons yt.webm edition. Edison catalog scene synopsis via AFI, windows aligned to this copy, silent bed.",
+    "events": [
+      [
+        19.3,
+        38,
+        "Two armed men confront the operator."
+      ],
+      [
+        38,
+        49,
+        "A paper changes hands at the window."
+      ],
+      [
+        49,
+        85.4,
+        "The men tie up the operator on the floor."
+      ],
+      [
+        85.4,
+        110,
+        "The men hide at the water tower."
+      ],
+      [
+        103,
+        148,
+        "A train stops beside the tower."
       ]
     ]
   }

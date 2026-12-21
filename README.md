@@ -115,3 +115,11 @@ The studio records decisions in `review_preferences.jsonl` without modifying `sc
 For browser test instructions see [the studio guide](review-ui/frontend/README.md).
 
 See [the design plan](DESCRIBEOPS_PLAN.md) for the original roadmap and [reference metadata](eval/golden/sintel_clip_human_ad.json) for Sintel attribution.
+
+## Phase 4 evaluation
+
+Video-only uploads get a silent audio bed. Check **Use as draft** for captions that had no safe narration window. Check subjects, actions and timing against the picture before approval.
+
+Run the same input files with the same model settings on both revisions. Keep the [reference checks](eval/golden/phase4.json) out of generation. Create a local pairs.json mapping each clip key to its two run directories, for example `{"gym":["runs/baseline","runs/candidate"]}`. Run `python -m eval.phase4 pairs.json review.csv` with a fresh output path.
+
+The evaluator checks source IDs, gap containment, overlapping lines and track presence. Score each event once per column. Give one point when the central fact is conveyed, zero for omissions or contradictions. Inspect extra claims separately. Draft candidates overlap the event by shot time. Spoken candidates use narration midpoint. Report both scores and the number of events with no available gap. Compare full pipeline wall times with the same cache order and report silent inputs separately.

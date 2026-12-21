@@ -62,7 +62,7 @@ def _run_stage(
 ) -> None:
     module = import_module(module_name)
     if number == 1:
-        module.run(video_path, run_dir, video_id=run_dir.name)
+        module.run(video_path, run_dir, video_id=run_dir.name, fill_silence=True)
     elif number == 3:
         module.run(run_dir, model_name=asr_model)
     elif number == 9:

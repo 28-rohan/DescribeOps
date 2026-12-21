@@ -217,6 +217,9 @@ def _traits(text: str) -> tuple[str, str]:
 def _compatible(left: str, right: str) -> bool:
     a, b = _traits(left), _traits(right)
     groups = {"woman": "f", "girl": "f", "man": "m", "boy": "m"}
+    if ((a[1] == "bald" and re.search(r"\bhair(?:ed)?\b", _label(right)))
+            or (b[1] == "bald" and re.search(r"\bhair(?:ed)?\b", _label(left)))):
+        return False
     if a[0] in groups and b[0] in groups and groups[a[0]] != groups[b[0]]:
         return False
     return not (a[1] and b[1] and a[1] != b[1])

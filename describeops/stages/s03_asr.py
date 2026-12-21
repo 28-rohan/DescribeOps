@@ -49,7 +49,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-import whisperx
+from describeops.stages._audio import load_pcm16_mono
 
 
 class ASRError(RuntimeError):
@@ -117,16 +117,26 @@ def run(
         )
 
     media = json.loads(media_json_path.read_text())
-    if not media["has_audio"] or not media["audio_path"]:
+    if not (media["has_audio"] or media.get("synthetic_silence")) or not media["audio_path"]:
         raise ASRError(f"no audio track to transcribe for video {media['video_id']}")
 
     audio_path = Path(media["audio_path"])
     if not audio_path.is_file():
         raise FileNotFoundError(f"audio file not found: {audio_path}")
 
-    model = whisperx.load_model(model_name, device, compute_type=compute_type)
-    audio = whisperx.load_audio(str(audio_path))
-    transcription = model.transcribe(audio, batch_size=16)
+    # Only exact digital silence qualifies. Quiet or noisy speech still
+    # goes through the usual transcription and independent VAD checks.
+    samples = load_pcm16_mono(audio_path)
+    digital_silence = bool(samples.size and not samples.any())
+    del samples
+    if digital_silence:
+        transcription = {"language": "und", "segments": []}
+    else:
+        import whisperx
+
+        model = whisperx.load_model(model_name, device, compute_type=compute_type)
+        audio = whisperx.load_audio(str(audio_path))
+        transcription = model.transcribe(audio, batch_size=16)
 
     language = transcription["language"]
     aligned = {"segments": []}
@@ -160,6 +170,7 @@ def run(
         "source_path": media["source_path"],
         "audio_path": str(audio_path),
         "language": language,
+        "digital_silence": digital_silence,
         "model": model_name,
         "segments": segments,
         "words": all_words,

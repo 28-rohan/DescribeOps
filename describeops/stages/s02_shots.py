@@ -37,6 +37,8 @@ this stage is idempotent and safe to re-run via `describeops run
 from __future__ import annotations
 
 import json
+import math
+import statistics
 import shutil
 from pathlib import Path
 from typing import Any
@@ -85,6 +87,56 @@ def _extract_keyframe(video_path: Path, time_sec: float, output_path: Path) -> N
         )
 
 
+def _long_windows(video_path: Path, scenes: list[tuple[float, float]], fps: float):
+    """Recover high-contrast monochrome cuts and cap narration windows at 20 s."""
+    if all(end - start <= 20 for start, end in scenes):
+        return scenes
+    windows = []
+    capture = cv2.VideoCapture(str(video_path))
+    try:
+        for start, end in scenes:
+            if end - start <= 20:
+                windows.append((start, end))
+                continue
+            scores = []
+            previous = None
+            step = max(1, round(fps / 3))
+            if capture.set(cv2.CAP_PROP_POS_MSEC, 1000 * start):
+                for i in range(int((end - start) * fps)):
+                    if not capture.grab():
+                        break
+                    if i % step:
+                        continue
+                    ok, image = capture.retrieve()
+                    if not ok:
+                        break
+                    thumb = cv2.cvtColor(cv2.resize(image, (64, 36)), cv2.COLOR_BGR2GRAY)
+                    if previous is not None:
+                        scores.append((float(cv2.absdiff(thumb, previous).mean()), start + i / fps))
+                    previous = thumb
+            cuts = _cut_points(scores, start, end)
+            for left, right in zip(cuts, cuts[1:]):
+                count = math.ceil((right - left) / 20)
+                points = [left + (right - left) * i / count for i in range(count)] + [right]
+                windows.extend(zip(points, points[1:]))
+    finally:
+        capture.release()
+    return windows
+
+
+def _cut_points(scores: list[tuple[float, float]], start: float, end: float) -> list[float]:
+    if not scores:
+        return [start, end]
+    threshold = max(32.0, 3.5 * statistics.median(score for score, _ in scores))
+    cuts = [start, end]
+    for score, t in sorted(scores, reverse=True):
+        if score < threshold:
+            break
+        if all(abs(t - other) >= 1.0 for other in cuts):
+            cuts.append(t)
+    return sorted(cuts)
+
+
 def _samples(start: float, end: float, fps: float) -> list[float]:
     # Stay off cut boundaries and bound the image budget.
     span = end - start
@@ -114,6 +166,7 @@ def run(run_dir: str | Path) -> dict[str, Any]:
         raise FileNotFoundError(f"source video not found: {video_path}")
 
     scenes = _detect_scenes(video_path, media["duration_sec"])
+    scenes = _long_windows(video_path, scenes, media["fps"])
 
     keyframes_dir = run_dir / "shot_keyframes"
     if keyframes_dir.exists():

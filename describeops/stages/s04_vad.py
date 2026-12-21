@@ -76,7 +76,7 @@ def run(
         )
 
     media = json.loads(media_json_path.read_text())
-    if not media["has_audio"] or not media["audio_path"]:
+    if not (media["has_audio"] or media.get("synthetic_silence")) or not media["audio_path"]:
         raise VADError(f"no audio track to run VAD on for video {media['video_id']}")
 
     audio_path = Path(media["audio_path"])
@@ -113,6 +113,7 @@ def run(
         "duration_sec": media["duration_sec"],
         "time_resolution_sec": _TIME_RESOLUTION_SEC,
         "speech_regions": speech_regions,
+        "synthetic_silence": media.get("synthetic_silence", False),
     }
 
     (run_dir / "speech_map.json").write_text(json.dumps(speech_map, indent=2))

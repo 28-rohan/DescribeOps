@@ -57,7 +57,7 @@ from describeops.stages.motion import measure
 
 
 _SPECULATIVE = re.compile(
-    r"\b(?:appears to|seems to|possibly|probably|in distress|as if|presumably|might be)\b", re.I
+    r"\b(?:appears to|seems to|possibly|probably|in distress|as if|presumably|might be|in shock|from concern|anxious|terrified|furious)\b", re.I
 )
 
 
@@ -262,6 +262,15 @@ def _needs_details(caption: str, capacity: float | None) -> bool:
     return capacity is None or (capacity >= 0.75 and bool(_CAST_OR_TEXT.search(caption)))
 
 
+def _echoes_dialogue(caption: str, dialogue: list[str]) -> bool:
+    """Detect verbatim multiword speech, not individual shared nouns."""
+    words = re.findall(r"\w+", caption.casefold())
+    if len(words) < 3:
+        return False
+    spoken = " " + " ".join(re.findall(r"\w+", " ".join(dialogue).casefold())) + " "
+    return " " + " ".join(words) + " " in spoken
+
+
 def _production_prompt(motion: dict, budget: int, dialogue: list[str], capacity: float) -> str:
     if motion.get("grid"):
         return (
@@ -286,9 +295,9 @@ def _production_prompt(motion: dict, budget: int, dialogue: list[str], capacity:
         return _visual_prompt(motion, budget, [], True)
     return (
         "These are chronological frames of a single shot. Identify the main subject, "
-        "the specific activity and equipment or surroundings. Describe what the subject "
+        "the activity and any relevant objects. Describe what the subject "
         "does from beginning to end. If still, describe the scene or readable title. "
-        "No names, counts, camera commentary, motives or guesses. "
+        "No names, counts, camera commentary, emotions, motives or guesses. "
         f"One concise present tense sentence, at most {budget} words."
     )
 
@@ -385,7 +394,8 @@ def _describe_shot(
             }
 
     line = scene["description"]
-    if _SPECULATIVE.search(line):
+    echo = _echoes_dialogue(line, dialogue)
+    if echo or _SPECULATIVE.search(line):
         # Ask again from pixels alone, without showing the speculation.
         revised = llm_client.describe_image(
             stage="s06_check", model=model, image_path=image_path,
@@ -393,9 +403,10 @@ def _describe_shot(
                     f"One plain sentence under {budget + 1} words, no other text."),
             max_tokens=48, backend=backend, db_path=db_path,
         ).strip().strip('"')
-        base_fields["review_reason"] = "speculative language"
+        base_fields["review_reason"] = "repeated speech" if echo else "speculative language"
         if (not revised.endswith(".") or len(revised.split()) > budget + 2
-                or _SPECULATIVE.search(revised) or any(c in revised for c in "{}\n")):
+                or _SPECULATIVE.search(revised) or _echoes_dialogue(revised, dialogue)
+                or any(c in revised for c in "{}\n")):
             return {**base_fields, "error": "visual recheck inconclusive", "candidate": line}
         scene["description"] = revised
         scene["actions"] = [revised]

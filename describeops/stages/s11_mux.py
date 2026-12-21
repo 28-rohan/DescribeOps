@@ -57,6 +57,7 @@ def _build_ffmpeg_command(
     clips: list[dict[str, Any]],
     captions_path: Path | None,
     output_path: Path,
+    silence_path: Path | None = None,
 ) -> list[str]:
     cmd = ["ffmpeg", "-y", "-i", str(source_path)]
 
@@ -67,6 +68,11 @@ def _build_ffmpeg_command(
     if captions_path is not None:
         captions_input_index = 1 + len(clips)
         cmd += ["-i", str(captions_path)]
+
+    bed = "0:a:0"
+    if silence_path is not None:
+        bed = f"{1 + len(clips) + int(captions_path is not None)}:a:0"
+        cmd += ["-i", str(silence_path)]
 
     if clips:
         filter_parts = []
@@ -80,10 +86,10 @@ def _build_ffmpeg_command(
         filter_parts.append(
             f"{''.join(clip_labels)}amix=inputs={len(clips)}:duration=longest:normalize=0[narration]"
         )
-        filter_parts.append("[0:a:0][narration]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=0:latency=1[ad_audio]")
+        filter_parts.append(f"[{bed}][narration]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=0:latency=1[ad_audio]")
         cmd += ["-filter_complex", ";".join(filter_parts)]
 
-    cmd += ["-map", "0:v:0", "-map", "0:a:0"]
+    cmd += ["-map", "0:v:0", "-map", bed]
     if clips:
         cmd += ["-map", "[ad_audio]"]
     if captions_input_index is not None:
@@ -93,7 +99,7 @@ def _build_ffmpeg_command(
     if captions_input_index is not None:
         cmd += ["-c:s", "mov_text"]
     if clips:
-        cmd += ["-metadata:s:a:0", "handler_name=Original Audio"]
+        cmd += ["-metadata:s:a:0", "handler_name=Silence" if silence_path else "handler_name=Original Audio"]
         cmd += ["-metadata:s:a:1", "handler_name=Audio Description"]
 
     cmd += [str(output_path)]
@@ -155,7 +161,10 @@ def run(run_dir: str | Path) -> dict[str, Any]:
 
     output_path = run_dir / "output.mp4"
 
-    cmd = _build_ffmpeg_command(source_path, clips, captions_path, output_path)
+    gaps_path = run_dir / "gaps.json"
+    gaps = json.loads(gaps_path.read_text()) if gaps_path.is_file() else {}
+    bed = Path(gaps["audio_path"]) if gaps.get("synthetic_silence") else None
+    cmd = _build_ffmpeg_command(source_path, clips, captions_path, output_path, bed)
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         print(f"command failed: {' '.join(cmd)}")
