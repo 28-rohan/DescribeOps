@@ -50,7 +50,7 @@ def compress_text(
 
     prompt = (
         "Shorten this audio description sentence so it can be spoken in "
-        f"about {target_duration:.1f} seconds or less, while keeping it "
+        f"at most {max(1, int(target_duration * 1.9))} words ({target_duration:.1f} seconds), while keeping it "
         "objective, present tense, and preserving the single most "
         "important visual detail. Respond with ONLY the shortened "
         "sentence -- no quotes, no commentary, no preamble.\n\n"
@@ -63,4 +63,5 @@ def compress_text(
         messages=[{"role": "user", "content": prompt}],
         backend=backend,
         db_path=db_path,
+        max_tokens=64,
     ).strip()

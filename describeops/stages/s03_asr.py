@@ -129,12 +129,14 @@ def run(
     transcription = model.transcribe(audio, batch_size=16)
 
     language = transcription["language"]
-    align_model, metadata = whisperx.load_align_model(
-        language_code=language, device=device
-    )
-    aligned = whisperx.align(
-        transcription["segments"], align_model, metadata, audio, device
-    )
+    aligned = {"segments": []}
+    if transcription["segments"]:
+        align_model, metadata = whisperx.load_align_model(
+            language_code=language, device=device
+        )
+        aligned = whisperx.align(
+            transcription["segments"], align_model, metadata, audio, device
+        )
 
     segments = []
     all_words = []

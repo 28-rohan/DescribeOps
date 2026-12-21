@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import time
 import uuid
 import sys
 from importlib import import_module
@@ -164,10 +165,13 @@ def run_pipeline(
     for artifact in ("mux.json", "eval.json"):
         (run_dir / artifact).unlink(missing_ok=True)
 
+    timings = {}
+    started = time.perf_counter()
     for number, name, module_name, artifact in STAGES:
         if not from_stage <= number <= to_stage:
             continue
         print(f"[S{number} {name}] running...", flush=True)
+        stage_started = time.perf_counter()
         _run_stage(
             number,
             module_name,
@@ -178,6 +182,11 @@ def run_pipeline(
             compression_backend,
             compression_model,
         )
+        timings[name] = round(time.perf_counter() - stage_started, 3)
+        (run_dir / "timings.json").write_text(json.dumps({
+            "from_stage": from_stage, "last_completed": number,
+            "stages_sec": timings, "elapsed_sec": round(time.perf_counter() - started, 3),
+        }, indent=2))
         print(f"[S{number} {name}] wrote {run_dir / artifact}", flush=True)
 
     return run_dir

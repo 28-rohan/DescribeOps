@@ -115,3 +115,14 @@ def test_shots_is_rerunnable(ingested_two_shot_run):
     assert len(
         list(Path(first["keyframes_dir"]).glob("shot_*.jpg"))
     ) == first["num_shots"]
+
+def test_temporal_sampling_is_bounded_and_ordered(ingested_two_shot_run):
+    shots = s02_shots.run(ingested_two_shot_run)["shots"]
+    for shot in shots:
+        times = shot["sample_times"]
+        assert len(times) == 3 and times == sorted(set(times))
+        assert shot["start"] < min(times) < max(times) < shot["end"]
+        assert all(Path(p).is_file() for p in shot["frame_paths"])
+        assert shot["keyframe_path"] == shot["frame_paths"][1]
+    assert len(s02_shots._samples(2, 2.05, 24)) == 1
+    assert len(s02_shots._samples(2, 120, 24)) == 5

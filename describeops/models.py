@@ -1,5 +1,6 @@
 """Provision the two pinned Kokoro assets without publishing partial downloads."""
 
+import argparse
 import hashlib
 import shutil
 import tempfile
@@ -34,5 +35,22 @@ def install() -> None:
             tmp.replace(path)
 
 
+def install_compact() -> None:
+    from huggingface_hub import snapshot_download
+
+    snapshot_download(
+        "Qwen/Qwen2.5-VL-3B-Instruct",
+        revision="66285546d2b821cf421d4f5eb2576359d3770cd3",
+        local_dir=".cache/qwen3b",
+        allow_patterns=["*.json", "*.safetensors", "*.txt", "*.jinja"],
+        max_workers=2,
+    )
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compact", action="store_true", help="also fetch Qwen2.5-VL 3B for 6 GB GPUs")
+    args = parser.parse_args()
     install()
+    if args.compact:
+        install_compact()

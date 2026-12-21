@@ -56,6 +56,7 @@ idempotent and safe to re-run via `describeops run --from-stage 7`.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -142,6 +143,7 @@ def _build_resolve_prompt(
         f"New entity mention (from shot {shot_index}):\n{new_entity_json}\n\n"
         "Candidate existing entities it might match (already-seen characters/"
         f"objects, ranked by embedding similarity):\n{candidates_json}\n\n"
+        "Require compatible visible features. Do not match merely because both are people. "
         "Does the new mention refer to one of these candidates, or is it a "
         "genuinely new character/object? Respond with ONLY a JSON object "
         '(no markdown fences, no commentary): {"match_entity_id": "<id>" or null}'
@@ -190,6 +192,21 @@ def _resolve_mention(
             return None, f"failed to parse resolution response after repair: {repair_exc}"
 
 
+def _label(text: str) -> str:
+    return re.sub(r"^(the|a|an) ", "", " ".join(re.findall(r"\w+", text.casefold())))
+
+
+def _recent_match(desc: str, shot_index: int, candidates: list[dict]) -> str | None:
+    # Generic labels ("a man") cannot establish identity on their own.
+    label = _label(desc)
+    if len(label.split()) < 3:
+        return None
+    matches = [e["entity_id"] for e in candidates
+               if _label(e["canonical_desc"]) == label
+               and shot_index - e["mentions"][-1]["shot_index"] <= 3]
+    return matches[0] if len(matches) == 1 else None
+
+
 def run(
     run_dir: str | Path,
     backend: str = "local",
@@ -225,7 +242,12 @@ def run(
     db_path = Path(db_path)
 
     registry: list[dict[str, Any]] = []
-    embeddings: list[np.ndarray] = []
+    embeddings: dict[str, np.ndarray] = {}
+
+    def vector(label: str) -> np.ndarray:
+        if label not in embeddings:
+            embeddings[label] = _embed(label)
+        return embeddings[label]
     shot_entity_map: dict[str, list[str]] = {}
     resolution_errors: list[dict[str, Any]] = []
     next_id = 1
@@ -240,22 +262,20 @@ def run(
         for entity in scene.get("entities", []):
             desc = entity["desc"]
             attributes = entity.get("attributes", [])
-            mention_embedding = _embed(_entity_text(desc, attributes))
-
-            scored = sorted(
-                (
-                    (i, _cosine_similarity(mention_embedding, emb))
-                    for i, emb in enumerate(embeddings)
-                ),
-                key=lambda pair: pair[1],
-                reverse=True,
-            )
-            candidate_indices = [i for i, score in scored if score >= _SIMILARITY_THRESHOLD][
-                :_MAX_CANDIDATES
-            ]
-            candidates = [registry[i] for i in candidate_indices]
-
-            matched_id: str | None = None
+            available = [e for e in registry if e["entity_id"] not in seen_in_shot]
+            matched_id = _recent_match(desc, shot_index, available)
+            if not matched_id and available:
+                query = vector(_entity_text(desc, attributes))
+                scored = []
+                for candidate in available:
+                    first = candidate["mentions"][0]
+                    similarity = _cosine_similarity(query, vector(_entity_text(first["desc"], first["attributes"])))
+                    if similarity >= _SIMILARITY_THRESHOLD:
+                        scored.append((similarity, candidate))
+                scored.sort(key=lambda pair: pair[0], reverse=True)
+                candidates = [entry for _, entry in scored[:_MAX_CANDIDATES]]
+            else:
+                candidates = []
             if candidates:
                 matched_id, error = _resolve_mention(
                     shot_index, desc, attributes, candidates, backend, model, db_path
@@ -286,7 +306,6 @@ def run(
                         ],
                     }
                 )
-                embeddings.append(mention_embedding)
                 matched_id = entity_id
 
             if matched_id not in seen_in_shot:

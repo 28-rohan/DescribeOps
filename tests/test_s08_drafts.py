@@ -203,3 +203,25 @@ def test_drafts_is_rerunnable(run_dir_basic, monkeypatch):
     second = s08_drafts.run(run_dir_basic)
 
     assert first == second
+
+def test_grounded_line_uses_shot_window_and_no_extra_generation(run_dir_basic, monkeypatch):
+    path = run_dir_basic / "scenes.json"
+    data = json.loads(path.read_text())
+    data["model"] = llm_client.DEFAULT_LOCAL_VLM_MODEL
+    data["scenes"][2].update(description="She opens her eyes.", sample_times=[4.2, 5, 5.8])
+    path.write_text(json.dumps(data))
+    calls = _patch_backends(monkeypatch)
+    result = s08_drafts.run(run_dir_basic)
+    assert len(calls) == 2
+    assert result["drafts"][2]["text"] == "She opens her eyes."
+    assert result["drafts"][2]["valid_window"] == {"earliest": 4, "latest": 6}
+
+
+def test_drafting_excludes_future_character_state(run_dir_basic, monkeypatch):
+    path = run_dir_basic / "entities.json"
+    data = json.loads(path.read_text())
+    data["entities"][0]["attributes"].append("injured later")
+    path.write_text(json.dumps(data))
+    calls = _patch_backends(monkeypatch)
+    s08_drafts.run(run_dir_basic)
+    assert "injured later" not in calls[0]["messages"][0]["content"]

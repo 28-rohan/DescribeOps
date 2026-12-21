@@ -163,3 +163,43 @@ def test_scenes_is_rerunnable(run_dir_with_shots, monkeypatch):
     second = s06_scenes.run(run_dir_with_shots)
 
     assert first == second
+
+def test_frame_order_cast_memory_and_bounded_speech(run_dir_with_shots, monkeypatch):
+    path = run_dir_with_shots / "shots.json"
+    doc = json.loads(path.read_text())
+    doc["shots"][0]["frame_paths"] = ["a.jpg", "b.jpg", "c.jpg"]
+    path.write_text(json.dumps(doc))
+    (run_dir_with_shots / "transcript.json").write_text(json.dumps({"segments": [
+        {"start": 1, "end": 1.8, "text": "Close the gate."},
+        {"start": 2.5, "end": 3.5, "text": "Wait here."},
+        {"start": 4, "end": 5, "text": "Future reveal."},
+    ]}))
+    calls = []
+    def fake(**kwargs):
+        calls.append(kwargs)
+        return '{"people":["woman in red"],"description":"The woman turns."}'
+    monkeypatch.setattr(llm_client, "describe_image", fake)
+    scenes = s06_scenes.run(run_dir_with_shots)["scenes"]
+    assert calls[0]["image_path"] == ["a.jpg", "b.jpg", "c.jpg"]
+    assert "Wait here." not in calls[0]["prompt"]
+    assert "woman in red" in calls[1]["prompt"]
+    assert scenes[1]["dialogue"] == ["Close the gate.", "Wait here."]
+    assert "Future reveal." not in calls[1]["prompt"]
+
+
+def test_crossing_segment_excludes_future_words():
+    segment = {"start": 1, "end": 4, "text": "Look behind you", "words": [
+        {"word": "Look", "end": 1.5}, {"word": "behind", "end": 2.5},
+        {"word": "you", "end": 4},
+    ]}
+    assert s06_scenes._dialogue([segment], 0, 2) == ["Look"]
+    assert s06_scenes._dialogue([segment], 9, 10) == []
+
+
+def test_normalize_people_with_explicit_visual_labels():
+    scene = s06_scenes._parse_scene_json(
+        '{"people":[{"description":"man in blue"}, "woman in green"]}'
+    )
+    assert [e["desc"] for e in scene["entities"]] == ["man in blue", "woman in green"]
+    with pytest.raises(ValueError):
+        s06_scenes._parse_scene_json('{"people":[{"age":25}]}')

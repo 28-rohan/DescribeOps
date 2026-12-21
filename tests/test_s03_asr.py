@@ -174,3 +174,9 @@ def test_asr_is_rerunnable(ingested_run_with_audio, monkeypatch):
     second = s03_asr.run(ingested_run_with_audio, model_name="tiny")
 
     assert first == second
+
+def test_empty_transcript_needs_no_alignment(ingested_run_with_audio, monkeypatch):
+    _patch_whisperx(monkeypatch)
+    monkeypatch.setattr(_FakeModel, "transcribe", lambda *a, **k: {"segments": [], "language": "en"})
+    monkeypatch.setattr(whisperx, "load_align_model", lambda **k: pytest.fail("unexpected alignment"))
+    assert not s03_asr.run(ingested_run_with_audio)["words"]

@@ -17,6 +17,7 @@ def test_compress_text_returns_stripped_response(monkeypatch):
     assert len(calls) == 1
     assert calls[0]["backend"] == "local"
     assert calls[0]["model"] == llm_client.DEFAULT_LOCAL_VLM_MODEL
+    assert "4 words" in calls[0]["messages"][0]["content"]
     assert "2.5" in calls[0]["messages"][0]["content"]
     assert "a long original sentence" in calls[0]["messages"][0]["content"]
 

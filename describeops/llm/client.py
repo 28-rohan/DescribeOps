@@ -32,6 +32,7 @@ SQLite schema (`llm_calls` table, one row per call), in the file at
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -47,7 +48,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 DEFAULT_DB_PATH = Path("runs") / "llm_costs.sqlite3"
-DEFAULT_LOCAL_VLM_MODEL = "Qwen/Qwen2.5-VL-7B-Instruct"
+DEFAULT_LOCAL_VLM_MODEL = os.getenv("DESCRIBEOPS_LOCAL_MODEL") or "Qwen/Qwen2.5-VL-7B-Instruct"
 DEFAULT_CLAUDE_VISION_MODEL = "claude-sonnet-5"
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-lite"
 
@@ -189,14 +190,18 @@ def _load_local_vlm(model: str) -> tuple[Any, Any]:
         import torch
         from transformers import AutoProcessor, BitsAndBytesConfig, Qwen2_5_VLForConditionalGeneration
 
-        quant_config = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch.float16)
+        quant_config = BitsAndBytesConfig(
+            load_in_4bit=True, bnb_4bit_compute_dtype=torch.float16,
+            bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True,
+        )
         # device_map="auto" refuses to load on a 6GB card -- its memory
         # estimate leaves enough headroom that it insists on offloading some
         # layers to CPU/disk even though the whole 4-bit model (~5.8GB) fits.
         # Forcing everything onto GPU 0 works; this assumes a single-GPU
         # machine, matching this project's target hardware.
         vlm = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-            model, quantization_config=quant_config, device_map={"": 0}
+            model, quantization_config=quant_config, device_map={"": 0},
+            dtype=torch.float16, attn_implementation="sdpa"
         )
         processor = AutoProcessor.from_pretrained(model)
         _LOCAL_VLM_CACHE[model] = (vlm, processor)
@@ -223,7 +228,10 @@ def _call_local(model: str, messages: list[dict[str, Any]], **kwargs: Any) -> tu
     inputs = inputs.to(vlm.device)
 
     max_new_tokens = kwargs.get("max_tokens", 1024)
-    generated_ids = vlm.generate(**inputs, max_new_tokens=max_new_tokens)
+    import torch
+
+    with torch.inference_mode():
+        generated_ids = vlm.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False, use_cache=True)
     generated_ids_trimmed = [
         out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)
     ]
@@ -296,13 +304,12 @@ def _call_gemini(
 
 
 def _call_gemini_vision(
-    model: str, image_path: Path, prompt: str, max_tokens: int = 1024
+    model: str, paths: list[Path], prompt: str, max_tokens: int = 1024
 ) -> tuple[str, int, int]:
     from google.genai import types
 
-    image_bytes = image_path.read_bytes()
-    part = types.Part.from_bytes(data=image_bytes, mime_type=_guess_media_type(image_path))
-    return _gemini_generate(model, [part, prompt], max_tokens)
+    parts = [types.Part.from_bytes(data=p.read_bytes(), mime_type=_guess_media_type(p)) for p in paths]
+    return _gemini_generate(model, [*parts, prompt], max_tokens)
 
 
 def complete(
@@ -356,7 +363,7 @@ def _guess_media_type(image_path: Path) -> str:
 def describe_image(
     stage: str,
     model: str,
-    image_path: str | Path,
+    image_path: str | Path | list[str],
     prompt: str,
     backend: str = "local",
     max_tokens: int = 1024,
@@ -372,7 +379,7 @@ def describe_image(
     Args:
         stage: the calling pipeline stage, e.g. "s06_scenes".
         model: model name (backend-specific).
-        image_path: path to the keyframe image.
+        image_path: single keyframe or chronological frames of the same shot.
         prompt: the text instruction accompanying the image.
         backend: "local" (default, self-hosted Qwen2.5-VL), "claude", or
             "gemini" (comparison arms; must be requested explicitly).
@@ -383,14 +390,17 @@ def describe_image(
         The model's text response.
     """
     db_path = Path(db_path)
-    image_path = Path(image_path)
+    paths = [Path(p) for p in image_path] if isinstance(image_path, list) else [Path(image_path)]
+    if not paths:
+        raise ValueError("vision request needs at least one frame")
 
     if backend == "local":
         messages = [
             {
                 "role": "user",
                 "content": [
-                    {"type": "image", "image": str(image_path)},
+                    *[{"type": "image", "image": str(p),
+                       "max_pixels": max(64, 384 // len(paths)) * 28 * 28} for p in paths],
                     {"type": "text", "text": prompt},
                 ],
             }
@@ -399,27 +409,17 @@ def describe_image(
     elif backend == "claude":
         import base64
 
-        image_b64 = base64.standard_b64encode(image_path.read_bytes()).decode("utf-8")
-        messages = [
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "image",
-                        "source": {
-                            "type": "base64",
-                            "media_type": _guess_media_type(image_path),
-                            "data": image_b64,
-                        },
-                    },
-                    {"type": "text", "text": prompt},
-                ],
-            }
+        images = [
+            {"type": "image", "source": {
+                "type": "base64", "media_type": _guess_media_type(p),
+                "data": base64.standard_b64encode(p.read_bytes()).decode("utf-8"),
+            }} for p in paths
         ]
+        messages = [{"role": "user", "content": [*images, {"type": "text", "text": prompt}]}]
         call_fn = lambda: _call_claude(model, messages, max_tokens=max_tokens)  # noqa: E731
     elif backend == "gemini":
         call_fn = lambda: _call_gemini_vision(  # noqa: E731
-            model, image_path, prompt, max_tokens=max_tokens
+            model, paths, prompt, max_tokens=max_tokens
         )
     else:
         raise LLMClientError(

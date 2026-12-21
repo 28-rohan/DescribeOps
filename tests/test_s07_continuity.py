@@ -241,3 +241,12 @@ def test_continuity_is_rerunnable(run_dir_with_scenes, monkeypatch):
     second = s07_continuity.run(run_dir)
 
     assert first == second
+
+def test_specific_label_reused_but_two_people_in_same_shot_stay_distinct(run_dir_with_scenes, monkeypatch):
+    person = {"desc": "the red-haired woman", "attributes": []}
+    folder = run_dir_with_scenes([(0, [person]), (1, [person, person])])
+    monkeypatch.setattr(s07_continuity, "_embed", lambda _: pytest.fail("unneeded embedding"))
+    result = s07_continuity.run(folder)
+    assert result["shot_entity_map"]["1"] == ["entity_0001", "entity_0002"]
+    assert s07_continuity._recent_match("a woman", 2, result["entities"]) is None
+    assert s07_continuity._recent_match(person["desc"], 2, result["entities"]) is None

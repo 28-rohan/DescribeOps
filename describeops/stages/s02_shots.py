@@ -1,8 +1,8 @@
 """S2 — shots.
 
 Reads S1's `media.json`, runs PySceneDetect (`ContentDetector`) over the
-source video to find shot boundaries, and extracts one representative
-keyframe per shot (at the shot's midpoint) via ffmpeg. Writes `shots.json`
+source video to find shot boundaries, and extracts ordered samples within each shot.
+The midpoint remains available as a standalone keyframe. Writes `shots.json`
 into the run directory, alongside a `shot_keyframes/` directory.
 
 Input: `run_dir/media.json`, as written by `s01_ingest.run`.
@@ -20,7 +20,8 @@ Output JSON (`shots.json`), all timestamps float seconds from video start::
                 "start": float,
                 "end": float,
                 "duration": float,
-                "keyframe_path": str
+                "keyframe_path": str,
+                "frame_paths": [str], "sample_times": [float]
             }
         ]
     }
@@ -40,6 +41,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import cv2
 from scenedetect import ContentDetector, detect
 
 from describeops.stages._ffmpeg import run_cmd
@@ -78,8 +80,15 @@ def _extract_keyframe(video_path: Path, time_sec: float, output_path: Path) -> N
         )
 
 
+def _samples(start: float, end: float, fps: float) -> list[float]:
+    # Stay off cut boundaries and bound the image budget.
+    span = end - start
+    count = 1 if span * fps < 4 else 5 if span >= 10 else 3
+    return [start + span * (i + 0.5) / count for i in range(count)]
+
+
 def run(run_dir: str | Path) -> dict[str, Any]:
-    """Detect shots in the ingested video and extract one keyframe per shot.
+    """Detect shots in the ingested video and extract chronological samples.
 
     Args:
         run_dir: run directory containing `media.json` (from S1 ingest).
@@ -107,19 +116,32 @@ def run(run_dir: str | Path) -> dict[str, Any]:
     keyframes_dir.mkdir(parents=True)
 
     shots = []
-    for i, (start, end) in enumerate(scenes):
-        midpoint = start + (end - start) / 2
-        keyframe_path = keyframes_dir / f"shot_{i:04d}.jpg"
-        _extract_keyframe(video_path, midpoint, keyframe_path)
-        shots.append(
-            {
-                "shot_index": i,
-                "start": start,
-                "end": end,
-                "duration": end - start,
-                "keyframe_path": str(keyframe_path),
-            }
-        )
+    capture = cv2.VideoCapture(str(video_path))
+    try:
+        for i, (start, end) in enumerate(scenes):
+            times = _samples(start, end, media["fps"])
+            paths = []
+            for j, t in enumerate(times):
+                middle = j == len(times) // 2
+                dest = keyframes_dir / (f"shot_{i:04d}.jpg" if middle else f"sample_{i:04d}_{j}.jpg")
+                ok, frame = (capture.read() if capture.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
+                             else (False, None))
+                if ok:
+                    encoded, jpeg = cv2.imencode(".jpg", frame)
+                    if not encoded:
+                        raise ShotDetectionError(f"Cannot encode frame at {t}s")
+                    dest.write_bytes(jpeg.tobytes())
+                else:
+                    _extract_keyframe(video_path, t, dest)
+                if not dest.is_file():
+                    raise ShotDetectionError(f"Missing frame at {t}s")
+                paths.append(str(dest))
+            shots.append({
+                "shot_index": i, "start": start, "end": end, "duration": end - start,
+                "keyframe_path": paths[len(paths) // 2], "frame_paths": paths, "sample_times": times,
+            })
+    finally:
+        capture.release()
 
     result: dict[str, Any] = {
         "video_id": media["video_id"],

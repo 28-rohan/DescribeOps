@@ -21,6 +21,7 @@ No JSON schema here — this is a synthesis utility, not a pipeline stage.
 from __future__ import annotations
 
 import wave
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +56,8 @@ def _load_kokoro(model_path: Path, voices_path: Path) -> Any:
     return _KOKORO_CACHE[cache_key]
 
 
+# S8 measures exactly what S10 writes. Keep recent samples in memory only.
+@lru_cache(maxsize=32)
 def _synthesize_samples(
     text: str,
     voice: str,

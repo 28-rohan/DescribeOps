@@ -19,7 +19,7 @@ This CPU smoke test processes the included one-minute clip, detects shots, trans
 
 ### Produce a described video
 
-Local inference uses 4-bit Qwen2.5-VL-7B on NVIDIA GPU 0. Memory use depends on image size and context. Close other GPU workloads if memory is tight. The input needs a video stream and an audio track. For the best compatibility use H.264/AAC MP4.
+By default, local inference uses 4-bit Qwen2.5-VL-7B on NVIDIA GPU 0. Memory use depends on image size and context. Close other GPU workloads if memory is tight. The input needs a video stream and an audio track. For the best compatibility use H.264/AAC MP4.
 
 ```sh
 uv run python -m describeops.models
@@ -28,7 +28,15 @@ uv run describeops run path/to/video.mp4
 
 The setup command downloads the Kokoro model and voices to `.cache/kokoro` and verifies their SHA-256 checksums. Preflight checks the requested stages before creating a run. Models such as Qwen, Whisper and the embedding model are fetched by their libraries on first use.
 
-To use Gemini instead, set `GEMINI_API_KEY` in your environment or local `.env` and run the following command. For Claude use `ANTHROPIC_API_KEY` and replace all four `gemini` values with `claude`. Cloud backends send frames or text to the selected provider and may incur charges.
+### RTX 3050 with 6 GB VRAM
+
+Run `uv run python -m describeops.models --compact` to also download the pinned Qwen2.5-VL-3B weights (about 7.5 GB on disk). Add `DESCRIBEOPS_LOCAL_MODEL=.cache/qwen3b` to the repository's `.env` and start a new run from the repository root. The CLI and Studio pipeline subprocess use the same setting. Remove the setting to restore 7B.
+
+S2 keeps the midpoint and samples three frames per shot, five for shots of at least ten seconds and one for very short shots. Resume old projects from S2 to regenerate these samples. S6 sends the ordered frames, nearby transcript and recent visual labels together. S7 reuses distinctive labels and checks uncertain matches. This is appearance-based continuity and can confuse similar-looking people. Check identity, motion and timing in Studio, especially when the scheduler has to move a line. Inspect `scenes.json`, `entities.json` and `timings.json` for details. Timings cover the latest CLI invocation.
+
+### Cloud inference
+
+To use Gemini instead, set `GEMINI_API_KEY` in your environment or local `.env` and run the following command. For Claude use `ANTHROPIC_API_KEY` and replace all four `gemini` values with `claude`. Cloud backends send frames or text, potentially including nearby dialogue, to the selected provider and may incur charges.
 
 ```sh
 uv run describeops run path/to/video.mp4 --scenes-backend gemini --continuity-backend gemini --drafts-backend gemini --compression-backend gemini

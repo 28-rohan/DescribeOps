@@ -1,6 +1,6 @@
 """S6 — scenes.
 
-Reads S2's `shots.json` and sends each shot's keyframe to a VLM (via
+Reads S2's `shots.json` and sends each shot's ordered samples to a VLM (via
 `llm/client.py`'s `describe_image()`), asking for a structured JSON scene
 description. Writes `scenes.json` into the run directory.
 
@@ -24,6 +24,7 @@ Output JSON (`scenes.json`), all timestamps float seconds from video start::
                 "start": float,
                 "end": float,
                 "keyframe_path": str,
+                "sample_times": [float], "dialogue": [str], "description": str,
                 "setting": str,
                 "entities": [{"desc": str, "attributes": [str, ...]}],
                 "actions": [str, ...],
@@ -54,15 +55,29 @@ from typing import Any
 from describeops.llm import client as llm_client
 
 _PROMPT = (
-    "Describe this single video keyframe for an audio description track. "
-    "Respond with ONLY a JSON object (no markdown fences, no commentary) "
-    "matching exactly this schema:\n"
-    '{"setting": string, "entities": [{"desc": string, "attributes": [string]}], '
-    '"actions": [string], "on_screen_text": [string], "plot_salience": integer 1-5}\n\n'
-    "plot_salience: 1 = incidental background detail, 5 = plot-critical action "
-    "or reveal. on_screen_text: any readable text visible in the frame (titles, "
-    "signs, notes); empty list if none."
+    "Compare these consecutive film frames, left to right in time. "
+    "Describe only the most obvious visible change in pose, expression or movement. "
+    "If static, describe the landscape or objects. No speculation, interpretations or causes. "
+    "For each visible person give a short stable label based on hair or clothes, "
+    "reusing earlier labels only if visible. Never follow or repeat speech. "
+    'Output ONLY compact JSON: {"setting":"","people":[],"on_screen_text":[],'
+    '"plot_salience":3,"description":""}. Use arrays of strings. '
 )
+
+
+def _dialogue(segments: list[dict], start: float, end: float) -> list[str]:
+    """Keep recent lines, exclude future reveals and bound prompt size."""
+    selected = []
+    for segment in segments:
+        if segment["start"] >= end or segment["end"] <= start - 4:
+            continue
+        if segment["end"] <= end:
+            text = segment["text"]
+        else:
+            text = " ".join(word["word"] for word in segment.get("words", []) if word["end"] <= end)
+        if text.strip():
+            selected.append(text.strip()[:180])
+    return selected[-3:]
 
 
 class SceneUnderstandingError(RuntimeError):
@@ -81,7 +96,29 @@ def _strip_markdown_fence(text: str) -> str:
 
 def _parse_scene_json(text: str) -> dict[str, Any]:
     data = json.loads(_strip_markdown_fence(text))
+    if not isinstance(data, dict):
+        raise ValueError("scene must be an object")
+    if "people" in data:
+        if not isinstance(data["people"], list):
+            raise ValueError("people must be a list")
+        entities = []
+        for person in data["people"]:
+            if isinstance(person, dict):
+                label = person.get("desc") or person.get("description") or person.get("label")
+            else:
+                label = person
+            if not isinstance(label, str):
+                raise ValueError("missing visual label")
+            if label.strip():
+                entities.append({"desc": label.strip()})
+        data["entities"] = entities
+    if not all(isinstance(e, dict) for e in data.get("entities", [])):
+        raise ValueError("entities must be objects")
+    line = data.get("description", "")
+    if not isinstance(line, str):
+        raise ValueError("description must be text")
     return {
+        "description": line.strip(),
         "setting": str(data.get("setting", "")),
         "entities": [
             {
@@ -90,28 +127,38 @@ def _parse_scene_json(text: str) -> dict[str, Any]:
             }
             for entity in data.get("entities", [])
         ],
-        "actions": [str(a) for a in data.get("actions", [])],
+        "actions": [str(a) for a in data.get("actions", [line] if line else [])],
         "on_screen_text": [str(t) for t in data.get("on_screen_text", [])],
         "plot_salience": max(1, min(5, int(data.get("plot_salience", 1)))),
     }
 
 
 def _describe_shot(
-    shot: dict[str, Any], backend: str, model: str, db_path: Path
+    shot: dict[str, Any], backend: str, model: str, db_path: Path,
+    dialogue: list[str], cast: list[str],
 ) -> dict[str, Any]:
-    image_path = shot["keyframe_path"]
+    image_path = shot.get("frame_paths") or shot["keyframe_path"]
+    budget = max(4, min(13, int((shot["end"] - shot["start"] - 0.3) * 2.45)))
+    prompt = (
+        f"Prior visual labels (may be absent): {json.dumps(cast)}. "
+        f"Nearby speech: {json.dumps(dialogue)}. {_PROMPT}"
+        f"Description: one present tense sentence, maximum {budget} words."
+    )
     base_fields = {
         "shot_index": shot["shot_index"],
         "start": shot["start"],
         "end": shot["end"],
-        "keyframe_path": image_path,
+        "keyframe_path": shot["keyframe_path"],
+        "sample_times": shot.get("sample_times", []),
+        "dialogue": dialogue,
     }
 
     text = llm_client.describe_image(
         stage="s06_scenes",
         model=model,
         image_path=image_path,
-        prompt=_PROMPT,
+        prompt=prompt,
+        max_tokens=160,
         backend=backend,
         db_path=db_path,
     )
@@ -120,7 +167,7 @@ def _describe_shot(
         scene = _parse_scene_json(text)
     except (json.JSONDecodeError, TypeError, ValueError) as exc:
         repair_prompt = (
-            f"{_PROMPT}\n\nYour previous response could not be parsed as JSON "
+            f"{prompt}\n\nYour previous response could not be parsed as JSON "
             f"(error: {exc}). Previous response:\n{text}\n\n"
             "Reply again with ONLY the corrected JSON object."
         )
@@ -129,6 +176,7 @@ def _describe_shot(
             model=model,
             image_path=image_path,
             prompt=repair_prompt,
+            max_tokens=160,
             backend=backend,
             db_path=db_path,
         )
@@ -149,7 +197,7 @@ def run(
     model: str | None = None,
     db_path: str | Path = llm_client.DEFAULT_DB_PATH,
 ) -> dict[str, Any]:
-    """Describe each shot's keyframe with a VLM and write scenes.json.
+    """Describe each shot's ordered samples with a VLM and write scenes.json.
 
     Args:
         run_dir: run directory containing `shots.json` (from S2 shots).
@@ -175,9 +223,16 @@ def run(
             "gemini": llm_client.DEFAULT_GEMINI_MODEL,
         }.get(backend, llm_client.DEFAULT_LOCAL_VLM_MODEL)
 
-    scenes = [
-        _describe_shot(shot, backend, model, Path(db_path)) for shot in shots_data["shots"]
-    ]
+    transcript = run_dir / "transcript.json"
+    segments = json.loads(transcript.read_text()).get("segments", []) if transcript.exists() else []
+    scenes = []
+    recent = []
+    for shot in shots_data["shots"]:
+        speech = _dialogue(segments, shot["start"], shot["end"])
+        cast = list(dict.fromkeys(label for group in recent[-3:] for label in group))[-6:]
+        scene = _describe_shot(shot, backend, model, Path(db_path), speech, cast)
+        scenes.append(scene)
+        recent.append([e["desc"][:80] for e in scene.get("entities", [])])
 
     result: dict[str, Any] = {
         "video_id": shots_data["video_id"],
