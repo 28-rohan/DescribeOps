@@ -292,3 +292,16 @@ def test_movement_scale_guides_prompt_without_assuming_direction():
     assert "size or distance" in s06_scenes._visual_prompt({"peak_change": .8}, 10, [], True)
     localized = {"peak_change": .06, "intervals": [{"aligned": True}]}
     assert "stable background" in s06_scenes._visual_prompt(localized, 10, [], True)
+
+
+def test_action_after_short_subject_is_retained():
+    raw = "A tall cyclist. Close view. She turns left. More scenery."
+    assert s06_scenes._plain_line(raw, 6) == "A tall cyclist. She turns left."
+    assert s06_scenes._plain_line(raw, 4) == "A tall cyclist."
+    assert s06_scenes._plain_line("A man walks. He jumps.") == "A man walks."
+
+
+def test_group_direction_needs_individual_tracks():
+    data = s06_scenes._metadata("{}")
+    result = s06_scenes._reconcile("vehicles move from right to left.", data)
+    assert result["description"] == "Vehicles move."

@@ -95,11 +95,29 @@ def _visual_prompt(motion: dict, budget: int, dialogue: list[str], temporal: boo
     )
 
 
-def _plain_line(raw: str) -> str:
+_MOVEMENT = re.compile(
+    r"\b(?:moves?|approaches?|turns?|walks?|runs?|opens?|closes?|rises?|falls?|"
+    r"climbs?|jumps?|enters?|leaves?|crosses|steps?|reaches?|rolls?|lifts?|flies|drives?)\b",
+    re.I,
+)
+
+
+def _plain_line(raw: str, budget: int = 13) -> str:
     text = re.sub(r"^(caption|description):\s*", "", raw.strip(), flags=re.I).strip('" ')
     if not any(c.isalpha() for c in text) or any(c in text for c in "{}[]\n"):
         return ""
-    return re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    first = sentences[0]
+    if not _MOVEMENT.search(first):
+        # A terse first sentence often names the subject before its action.
+        for sentence in sentences[1:]:
+            if (_MOVEMENT.search(sentence) and sentence.endswith(".")
+                    and not _SPECULATIVE.search(sentence)):
+                if len(first.split()) + len(sentence.split()) <= budget:
+                    return f"{first} {sentence}"
+                if not re.match(r"^(it|he|she|they)\b", sentence, re.I):
+                    return sentence
+    return first
 
 
 _DETAILS = (
@@ -123,6 +141,12 @@ def _metadata(raw: str) -> dict:
 def _reconcile(caption: str, details: dict) -> dict:
     """Keep observable changes. Omit interpretations and unverified interactions."""
     caption = re.split(r", (?:revealing|suggesting|indicating|implying) ", caption, flags=re.I)[0]
+    # Background alignment detects local motion, but cannot establish the
+    # direction of every member of a group. Avoid unsupported group direction.
+    if re.search(r"\b(?:people|pedestrians|crowd|group|vehicles|cars|they)\b", caption, re.I):
+        caption = re.sub(r" from (?:left to right|right to left|top to bottom|bottom to top)(?=\.?$)",
+                         "", caption, flags=re.I)
+    caption = caption[0].upper() + caption[1:]
     caption = caption.rstrip(".") + "."
     labels = [e["desc"] for e in details["entities"]]
     roles = [re.search(r"\b(woman|man|girl|boy|child|person)\b", s, re.I) for s in labels]
@@ -252,7 +276,7 @@ def _describe_shot(
         db_path=db_path,
     )
 
-    if separate and (caption := _plain_line(text)):
+    if separate and (caption := _plain_line(text, budget)):
         details = llm_client.describe_image(
             stage="s06_details", model=model, image_path=image_path,
             prompt=(f"Prior visual labels (may be absent): []. Nearby speech: []. {_DETAILS}"
