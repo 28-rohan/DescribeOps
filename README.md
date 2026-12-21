@@ -2,7 +2,7 @@
 
 DescribeOps generates spoken descriptions of visual events and places them in pauses between lines of dialogue. The CLI can export an MP4 with the original program audio, an alternate audio description mix and captions when available.
 
-**Status** — Experimental, single-machine pipeline. Listen to the result before distribution. The web review tool records feedback separately. Its edits and rejections do **not** change CLI exports yet.
+**Status** — Experimental, single-machine pipeline. Listen to the result before distribution. Use the studio to export reviewed narration. The CLI renders the original machine schedule.
 
 ## Quick start
 
@@ -80,6 +80,16 @@ npm ci
 npm run dev
 ```
 
-Open [localhost:3000](http://localhost:3000). Upload processing stops at S9. Decisions are appended to `review_preferences.jsonl`. Keep private media, generated artifacts and credentials out of Git.
+Open [the studio](http://127.0.0.1:3000). Use one API worker. If you change the API address, set `NEXT_PUBLIC_API_BASE` before starting or building Next.js. Keep private media, generated artifacts and credentials out of Git.
+
+1. Choose **New video** or open an existing project. H.264/AAC MP4 is recommended. Uploads use local models through S9. The dialog shows progress. You can close it and reopen it while processing.
+2. Scrub the filmstrip, waveform or player. Select a narration block, drag it into a gap or enter a precise start time. Arrow keys move a focused selected block by 0.1 seconds. Use **Add line** to cover a missing event at the playhead.
+3. Type a correction or choose **Rewrite** for a local Qwen suggestion. **Listen** synthesizes the draft and checks its actual duration. Save or discard changes before changing lines. A new line needs a safe gap and a 250 ms pause from adjacent narration.
+4. Approve or reject every line. **Save & approve** commits wording and timing together. Rejected lines can be restored from the review list. **Preview mix** renders all non-rejected lines, including pending ones, for an in-context check.
+5. Choose **Export MP4**, then **Download MP4**. The final file requires at least one included line. Select the Audio Description track in your player. The in-browser preview listens to that track directly.
+
+The studio records decisions in `review_preferences.jsonl` without modifying `schedule.json`. Each render uses a distinct revision under `renders/` with its own schedule, WAVs and validated MP4. Export publishes `reviewed_schedule.json`. Later edits invalidate the download and that reviewed schedule. Resuming S10 from the CLI still uses the original schedule. Keep the API running during uploads. Jobs are in memory, completed projects persist on disk. Old previews and auditions consume disk until the project is cleaned up.
+
+For browser test instructions see [the studio guide](review-ui/frontend/README.md).
 
 See [the design plan](DESCRIBEOPS_PLAN.md) for the original roadmap and [reference metadata](eval/golden/sintel_clip_human_ad.json) for Sintel attribution.

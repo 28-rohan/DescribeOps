@@ -10,7 +10,9 @@ _BACKEND_MAIN = Path(__file__).parent.parent / "review-ui" / "backend" / "main.p
 
 
 def _load_app_module(runs_root: Path, upload_dir: Path | None = None):
-    spec = importlib.util.spec_from_file_location("review_ui_backend_main", _BACKEND_MAIN)
+    spec = importlib.util.spec_from_file_location(
+        "review_ui_backend_main", _BACKEND_MAIN
+    )
     module = importlib.util.module_from_spec(spec)
     # pydantic/FastAPI resolve `from __future__ import annotations` string
     # annotations by looking the module up in sys.modules -- must register
@@ -18,7 +20,9 @@ def _load_app_module(runs_root: Path, upload_dir: Path | None = None):
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     module.RUNS_ROOT = runs_root
-    module.UPLOAD_DIR = upload_dir if upload_dir is not None else runs_root.parent / "uploads"
+    module.UPLOAD_DIR = (
+        upload_dir if upload_dir is not None else runs_root.parent / "uploads"
+    )
     return module
 
 
@@ -90,7 +94,9 @@ def test_get_placements_unknown_video_id_404s(client):
 
 
 def test_submit_accept_review(client, run_dir):
-    response = client.post("/api/runs/demo_video/placements/0/review", json={"action": "accept"})
+    response = client.post(
+        "/api/runs/demo_video/placements/0/review", json={"action": "accept"}
+    )
     assert response.status_code == 200
     record = response.json()
     assert record["action"] == "accept"
@@ -104,7 +110,9 @@ def test_submit_accept_review(client, run_dir):
 
 
 def test_submit_edit_review_requires_edited_text(client):
-    response = client.post("/api/runs/demo_video/placements/0/review", json={"action": "edit"})
+    response = client.post(
+        "/api/runs/demo_video/placements/0/review", json={"action": "edit"}
+    )
     assert response.status_code == 400
 
 
@@ -121,7 +129,9 @@ def test_submit_edit_review_records_edited_text(client):
 
 
 def test_submit_review_unknown_shot_404s(client):
-    response = client.post("/api/runs/demo_video/placements/99/review", json={"action": "accept"})
+    response = client.post(
+        "/api/runs/demo_video/placements/99/review", json={"action": "accept"}
+    )
     assert response.status_code == 404
 
 
@@ -144,7 +154,9 @@ def test_get_audio_without_ad_audio_json_404s(client):
     assert response.status_code == 404
 
 
-def test_get_placements_has_audio_true_when_ad_audio_json_present(client, run_dir, tmp_path):
+def test_get_placements_has_audio_true_when_ad_audio_json_present(
+    client, run_dir, tmp_path
+):
     clip_path = tmp_path / "clip0.wav"
     clip_path.write_bytes(b"fake wav bytes")
     ad_audio = {
@@ -217,10 +229,16 @@ def test_run_pipeline_job_success_updates_status_and_writes_log(tmp_path, monkey
     module.UPLOAD_DIR.mkdir()
     job_id = "job-1"
     log_path = module.UPLOAD_DIR / f"{job_id}.log"
-    module._jobs[job_id] = {"video_id": "demo", "status": "running", "log_path": str(log_path)}
+    module._jobs[job_id] = {
+        "video_id": "demo",
+        "status": "running",
+        "log_path": str(log_path),
+    }
 
     fake_lines = ["[S1 ingest] running...\n", "[S1 ingest] wrote x\n"]
-    monkeypatch.setattr(module, "_launch", lambda cmd: _FakeProcess(fake_lines, returncode=0))
+    monkeypatch.setattr(
+        module, "_launch", lambda cmd: _FakeProcess(fake_lines, returncode=0)
+    )
 
     module.run_pipeline_job(job_id, tmp_path / "demo.mp4")
 
@@ -233,9 +251,15 @@ def test_run_pipeline_job_failure_marks_job_failed(tmp_path, monkeypatch):
     module.UPLOAD_DIR.mkdir()
     job_id = "job-2"
     log_path = module.UPLOAD_DIR / f"{job_id}.log"
-    module._jobs[job_id] = {"video_id": "demo", "status": "running", "log_path": str(log_path)}
+    module._jobs[job_id] = {
+        "video_id": "demo",
+        "status": "running",
+        "log_path": str(log_path),
+    }
 
-    monkeypatch.setattr(module, "_launch", lambda cmd: _FakeProcess(["boom\n"], returncode=1))
+    monkeypatch.setattr(
+        module, "_launch", lambda cmd: _FakeProcess(["boom\n"], returncode=1)
+    )
 
     module.run_pipeline_job(job_id, tmp_path / "demo.mp4")
 
@@ -250,7 +274,8 @@ def upload_client(tmp_path, monkeypatch):
 
     def fake_launch(cmd):
         return _FakeProcess(
-            ["[S1 ingest] running...\n", "[S1 ingest] wrote runs/demo/media.json\n"], returncode=0
+            ["[S1 ingest] running...\n", "[S1 ingest] wrote runs/demo/media.json\n"],
+            returncode=0,
         )
 
     monkeypatch.setattr(module, "_launch", fake_launch)
@@ -309,3 +334,118 @@ def test_get_job_reports_status_after_completion(upload_client):
     assert body["video_id"] == module._jobs[job_id]["video_id"]
     assert body["current_stage"] is None
     assert 1 in body["completed_stages"]
+
+
+@pytest.fixture
+def studio(run_dir, client, monkeypatch):
+    import wave
+    from describeops import review
+
+    def speak(text, path):
+        with wave.open(str(path), "wb") as wav:
+            wav.setparams((1, 2, 8000, 0, "NONE", ""))
+            wav.writeframes(bytes(16000))
+        return 1.0
+
+    monkeypatch.setattr(review.tts, "synthesize_to_file", speak)
+    (run_dir / "gaps.json").write_text(
+        json.dumps(
+            {
+                "duration_sec": 10,
+                "gaps": [{"start": 0.15, "end": 7, "class": "music"}],
+            }
+        )
+    )
+    return client
+
+
+ROOT = "/api/runs/demo_video"
+
+
+def test_studio_timing_and_stale_edits(studio, run_dir):
+    line = {"shot_index": 0, "start": 4, "text": "She stands."}
+    sample = studio.post(ROOT + "/audition", json=line).json()
+    assert sample["duration"] == 1 and "pause" in sample["warning"]
+    assert studio.get(ROOT + "/audition/" + sample["key"]).content.startswith(b"RIFF")
+    url = ROOT + "/placements/0/review"
+    rev = studio.get(ROOT + "/placements").json()["revision"]
+    edit = {"action": "edit", "edited_text": line["text"], "revision": rev}
+    for start in (0, 4, 6.5):
+        assert studio.post(url, json={**edit, "start": start}).status_code == 422
+    assert not (run_dir / "review_preferences.jsonl").exists()
+    assert studio.post(url, json={**edit, "start": 1.25}).status_code == 200
+    assert studio.post(url, json=edit).status_code == 409
+    assert (
+        studio.post(
+            ROOT + "/render", json={"revision": rev, "final": False}
+        ).status_code
+        == 422
+    )
+
+
+def test_custom_line_survives_rejection_and_restore(studio):
+    url = ROOT + "/placements/"
+    item = studio.post(
+        url + "-1/review",
+        json={"action": "edit", "start": 3.5, "edited_text": "A window opens."},
+    ).json()
+    assert item["shot_index"] == 3
+    for decision in ("reject", "accept"):
+        response = studio.post(url + "3/review", json={"action": decision})
+        assert response.status_code == 200
+    line = studio.get(ROOT + "/placements").json()["placements"][1]
+    assert line["shot_index"] == 3 and line["review_action"] == "accept"
+    assert (line["review_edited_text"] or line["text"]) == "A window opens."
+
+
+def test_reviewed_export_excludes_rejections_and_preserves_original(
+    studio, run_dir, monkeypatch
+):
+    from describeops import review
+
+    video = run_dir / "original.mp4"
+    video.write_bytes(b"test")
+    path = run_dir / "schedule.json"
+    schedule = json.loads(path.read_text())
+    schedule["source_path"] = str(video)
+    path.write_text(json.dumps(schedule))
+    original = path.read_bytes()
+
+    def mux(target):
+        data = review.read(target / "ad_audio.json")
+        assert [(clip["text"], clip["start"]) for clip in data["clips"]] == [
+            ("She stands.", 2)
+        ]
+        (target / "output.mp4").write_bytes(b"export")
+
+    monkeypatch.setattr(review.s11_mux, "run", mux)
+    monkeypatch.setattr(
+        review.subprocess,
+        "run",
+        lambda cmd, **kw: Path(cmd[-1]).write_bytes(b"preview"),
+    )
+    rev = studio.get(ROOT + "/placements").json()["revision"]
+    assert (
+        studio.post(ROOT + "/render", json={"revision": rev, "final": True}).status_code
+        == 422
+    )
+    studio.post(
+        ROOT + "/placements/0/review",
+        json={"action": "edit", "edited_text": "She stands.", "start": 2},
+    )
+    studio.post(ROOT + "/placements/1/review", json={"action": "reject"})
+    rev = studio.get(ROOT + "/placements").json()["revision"]
+    url = ROOT + "/renders/" + rev
+    assert studio.post(
+        ROOT + "/render", json={"revision": rev, "final": False}
+    ).is_success
+    assert studio.get(url + "/preview").content == b"preview"
+    assert studio.get(url + "/export").status_code == 404
+    assert studio.post(
+        ROOT + "/render", json={"revision": rev, "final": True}
+    ).is_success
+    assert studio.get(url + "/export").content == b"export"
+    assert path.read_bytes() == original
+    assert len(review.read(run_dir / "reviewed_schedule.json")["placements"]) == 1
+    studio.post(ROOT + "/placements/1/review", json={"action": "accept"})
+    assert studio.get(url + "/export").status_code == 409
