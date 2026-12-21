@@ -101,8 +101,18 @@ def _parse_scene_json(text: str) -> dict[str, Any]:
     if "people" in data:
         if not isinstance(data["people"], list):
             raise ValueError("people must be a list")
+        people = data["people"]
+        # Some models return a cast list per frame. Collapse repeated sightings
+        # but preserve two equally labelled people visible simultaneously.
+        if people and all(isinstance(frame, list) for frame in people):
+            combined = []
+            for frame in people:
+                for i, person in enumerate(frame):
+                    if frame[:i + 1].count(person) > combined.count(person):
+                        combined.append(person)
+            people = combined
         entities = []
-        for person in data["people"]:
+        for person in people:
             if isinstance(person, dict):
                 label = person.get("desc") or person.get("description") or person.get("label")
             else:
@@ -117,9 +127,12 @@ def _parse_scene_json(text: str) -> dict[str, Any]:
     line = data.get("description", "")
     if not isinstance(line, str):
         raise ValueError("description must be text")
+    setting = data.get("setting", "")
+    if isinstance(setting, list):
+        setting = ", ".join(dict.fromkeys(str(value) for value in setting))
     return {
         "description": line.strip(),
-        "setting": str(data.get("setting", "")),
+        "setting": str(setting),
         "entities": [
             {
                 "desc": str(entity.get("desc", "")),

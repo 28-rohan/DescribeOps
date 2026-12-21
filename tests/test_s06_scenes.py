@@ -203,3 +203,11 @@ def test_normalize_people_with_explicit_visual_labels():
     assert [e["desc"] for e in scene["entities"]] == ["man in blue", "woman in green"]
     with pytest.raises(ValueError):
         s06_scenes._parse_scene_json('{"people":[{"age":25}]}')
+
+
+def test_nested_cast_retains_maximum_simultaneous_count():
+    scene = s06_scenes._parse_scene_json(
+        '{"setting":["street"],"people":[["runner"],["runner","runner"],["runner","child"]]}'
+    )
+    assert [e["desc"] for e in scene["entities"]] == ["runner", "runner", "child"]
+    assert scene["setting"] == "street"
