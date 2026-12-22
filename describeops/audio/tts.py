@@ -69,8 +69,10 @@ def _load_kokoro(model_path: Path, voices_path: Path) -> Any:
     return _KOKORO_CACHE[cache_key]
 
 
-# S8 measures exactly what S10 writes. Keep recent samples in memory only.
-@lru_cache(maxsize=32)
+# Keep measured PCM on the host through export. A long silent reel can have
+# more than 32 consecutive lines, causing a full second synthesis pass if
+# the first line evicts the next one during sequential playback.
+@lru_cache(maxsize=96)
 def _synthesize_samples(
     text: str,
     voice: str,

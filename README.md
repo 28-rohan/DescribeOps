@@ -143,3 +143,9 @@ Local experiments are opt-in. Set the following environment variables before sta
 Inspect `scenes.json` for the source of earlier context, cosine scores, omission checks and review reasons. Weak matches remain editable. S8 and S9 recheck changed wording before it can enter the automatic audio track. Human edits still need review.
 
 To time a local configuration, run `python -m eval.benchmark_vision WARMUP_RUN SOURCE_RUN NEW_OUTPUT 10 11 24 25 40 42 57 58 60 61 81` with a warmup containing shot zero and an existing source run with those shot indices. Select indices appropriate to your footage. The benchmark reads the saved input artifacts, writes a separate output, synchronizes CUDA and reports S6 only. It records wall and awake time separately on Windows. Score missed descriptions as zero even when held for manual review. The benchmark does not read reference text.
+
+### Phase 6 on the RTX 3050
+
+For the benchmark configuration, set `DESCRIBEOPS_CAPTION_MODEL=.cache/qwen32b` and `DESCRIBEOPS_VERIFIER=.cache/clip32` to the local Qwen3-VL and CLIP model directories. Use the Phase 5.5 model dependencies. Keep verification enabled when comparing coverage.
+
+Generation groups four windows per vision pass and splits batches on GPU memory exhaustion. Set `DESCRIBEOPS_BATCH_SIZE` from 1 to 6 to tune this. The caption model also shortens narration. Speech timing uses measured audio and caches up to 96 synthesized results for export. Set `DESCRIBEOPS_ASR_CPU=1` to force CPU transcription or `DESCRIBEOPS_PERFORMANCE=off` to disable the Qwen3 performance path. The audio cache remains enabled.

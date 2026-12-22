@@ -14,9 +14,23 @@ the callback `s09_solve.py` wires into `scheduler.solve(compress_fn=...)`.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from describeops.llm import client as llm_client
+
+
+def preserve_actions(text: str, target_duration: float) -> str | None:
+    """Try dropping an intervening participial modifier before losing a second action."""
+    match = re.fullmatch(
+        r"([^,]+), (?:[a-z]+ing [^,]+), ((?:while|as) [^,]+[.!?])", text
+    )
+    if match is None or not re.search(r"\b(?:is|are|was|were|has|have)\b", match[1]):
+        return None
+    result = f"{match[1]}, {match[2]}"
+    if len(result.split()) <= target_duration * 2.25:
+        return result
+    return None
 
 
 def compress_text(
@@ -61,6 +75,9 @@ def compress_text(
     )
 
     if shared:
+        compact = preserve_actions(text, target_duration)
+        if compact:
+            return compact
         # A text-only turn on the existing caption model avoids loading a second VLM.
         response = llm_client._dispatch_and_log(
             "s09_solve_compress", "local", shared, db_path,

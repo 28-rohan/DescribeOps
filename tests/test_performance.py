@@ -84,3 +84,11 @@ def test_deferred_synthesis_checks_real_duration_and_keeps_original():
     assert result["placements"][0]["text"] == draft["text"]
     draft["compress_first"] = False
     assert solve(1)["placements"] == []
+
+
+def test_preserve_two_actions_without_inventing_words():
+    original = "A cyclist is turning, passing the yellow building, while cars wait."
+    assert compression.preserve_actions(original, 5) == "A cyclist is turning, while cars wait."
+    assert compression.preserve_actions(original, 1) is None
+    assert compression.preserve_actions("A cyclist, dressed in blue, while cars wait.", 7) is None
+    assert compression.preserve_actions("A woman is waiting, but no one arrives.", 7) is None
