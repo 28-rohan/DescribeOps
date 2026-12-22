@@ -24,7 +24,7 @@ Output JSON (`drafts.json`), all timestamps float seconds from video start::
                 "text": str,
                 "anchor_time": float,       # shot start, see valid_window for deadline
                 "priority": int,            # 1-5, plot_salience + event-type bonus
-                "min_duration": float | None,  # None for blocked or review-only shots
+                "min_duration": float | None,  # None for blocked or deferred synthesis
                 "valid_window": {"earliest": float, "latest": float}
             }
         ],
@@ -158,6 +158,9 @@ def run(
     draft_errors: list[dict[str, Any]] = []
     prev_setting: str | None = None
 
+    from describeops.llm.vision import shared_model
+
+    performance = shared_model() if backend == "local" else None
     for scene in scenes_data["scenes"]:
         shot_index = scene["shot_index"]
         if "error" in scene:
@@ -211,7 +214,10 @@ def run(
         # Keep reviewable text for fully speech-covered shots. No duration
         # estimate is substituted for actual synthesis.
         blocked = scene.get("available_sec") == 0 or scene.get("review_only")
-        min_duration = None if blocked else tts.measure_duration(text)
+        capacity = scene.get("available_sec")
+        compact = bool(performance and not blocked and capacity is not None and
+                       len(text.split()) > 3.6 * capacity)
+        min_duration = None if blocked or compact else tts.measure_duration(text)
 
         # Prefer the actual action window for temporal scenes. The scheduler
         # can still widen a window if no in-shot placement or repair fits.
@@ -223,6 +229,7 @@ def run(
                 "anchor_time": anchor_time,
                 "priority": priority,
                 "min_duration": min_duration,
+                "compress_first": compact,
                 "review_reason": scene.get("review_reason") if scene.get("review_only") else None,
                 "in_shot_only": scene.get("available_sec") is not None or bool(scene.get("review_only")),
                 "verification_frames": scene.get("verification_frames"),

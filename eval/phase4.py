@@ -79,7 +79,8 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     refs = json.loads(REFERENCES.read_text(encoding="utf8"))
-    refs.update(json.loads(REFERENCES.with_name("phase5.json").read_text(encoding="utf8")))
+    for file in ("phase5.json", "phase6.json"):
+        refs.update(json.loads(REFERENCES.with_name(file).read_text(encoding="utf8")))
     pairs = json.loads(args.manifest.read_text(encoding="utf8"))
     rows = []
     for name, (before, after) in pairs.items():

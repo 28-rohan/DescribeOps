@@ -180,3 +180,21 @@ def test_empty_transcript_needs_no_alignment(ingested_run_with_audio, monkeypatc
     monkeypatch.setattr(_FakeModel, "transcribe", lambda *a, **k: {"segments": [], "language": "en"})
     monkeypatch.setattr(whisperx, "load_align_model", lambda **k: pytest.fail("unexpected alignment"))
     assert not s03_asr.run(ingested_run_with_audio)["words"]
+
+
+def test_auto_speech_falls_back_to_cpu(ingested_run_with_audio, monkeypatch):
+    _patch_whisperx(monkeypatch)
+    monkeypatch.setattr(s03_asr, "_gpu_speech", lambda name: True)
+    tried = []
+
+    def transcribe(module, name, audio, device, compute_type):
+        tried.append((device, compute_type))
+        if device == "cuda":
+            raise RuntimeError("not enough device memory")
+        return FAKE_TRANSCRIBE_RESULT
+
+    monkeypatch.setattr(s03_asr, "_transcribe", transcribe)
+    with pytest.warns(UserWarning, match="retrying on CPU"):
+        result = s03_asr.run(ingested_run_with_audio)
+    assert result["asr_device"] == "cpu"
+    assert tried == [("cuda", "int8_float16"), ("cpu", "int8")]

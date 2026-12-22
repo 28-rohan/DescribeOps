@@ -1,4 +1,6 @@
 """Local, offline caption-only alternatives. Other pipeline text calls keep their own model."""
+import json
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -23,6 +25,7 @@ def load(directory: str):
     ).eval()
     processor = AutoProcessor.from_pretrained(directory, local_files_only=True)
     if config.model_type == "qwen3_vl":
+        processor.tokenizer.padding_side = 'left'
         processor.image_processor.size = {"shortest_edge": 64 * 32**2, "longest_edge": 112 * 32**2}
     else:
         processor.image_processor.do_image_splitting = False
@@ -30,21 +33,63 @@ def load(directory: str):
     return model, processor
 
 
-def generate(directory: str, paths: list[str], prompt: str):
+def shared_model():
+    """Limit the combined caption and text path to local Qwen3-VL checkpoints."""
+    directory = os.getenv("DESCRIBEOPS_CAPTION_MODEL")
+    if not directory or os.getenv("DESCRIBEOPS_PERFORMANCE", "on").lower() in {"0", "off"}:
+        return None
+    config = Path(directory) / "config.json"
+    if config.is_file() and json.loads(config.read_text(encoding="utf8")).get("model_type") == "qwen3_vl":
+        return directory
+    return None
+
+
+def batch_size():
+    return max(1, min(6, int(os.getenv("DESCRIBEOPS_BATCH_SIZE", "4"))))
+
+
+def _decode(directory, requests, max_tokens):
     import torch
     from PIL import Image
 
     model, processor = load(directory)
-    frames = []
-    for path in paths:
-        with Image.open(Path(path)) as image:
-            frames.append(image.convert("RGB"))
-    content = [{"type": "image"} for _ in frames] + [{"type": "text", "text": prompt}]
-    question = processor.apply_chat_template(
-        [{"role": "user", "content": content}], add_generation_prompt=True, tokenize=False
-    )
-    inputs = processor(text=[question], images=frames, return_tensors="pt").to("cuda", torch.float16)
-    size = inputs.input_ids.shape[1]
+    questions, images = [], []
+    for paths, prompt in requests:
+        for path in paths:
+            with Image.open(Path(path)) as image:
+                images.append(image.convert("RGB"))
+        content = [{"type": "image"} for _ in paths] + [{"type": "text", "text": prompt}]
+        questions.append(processor.apply_chat_template(
+            [{"role": "user", "content": content}], add_generation_prompt=True, tokenize=False
+        ))
+    inputs = processor(text=questions, images=images or None, padding=True,
+                       return_tensors="pt").to("cuda", torch.float16)
+    width = inputs.input_ids.shape[1]
+    lengths = inputs.attention_mask.sum(dim=1).tolist()
     with torch.inference_mode():
-        tokens = model.generate(**inputs, do_sample=False, max_new_tokens=36, use_cache=True)[0, size:]
-    return processor.decode(tokens, skip_special_tokens=True).strip(), size, len(tokens)
+        tokens = model.generate(**inputs, do_sample=False, max_new_tokens=max_tokens, use_cache=True)
+        rows = tokens[:, width:].tolist()
+    pad_id = processor.tokenizer.pad_token_id
+    return [(processor.decode(row, skip_special_tokens=True).strip(), size,
+             len(row) - row.count(pad_id)) for row, size in zip(rows, lengths, strict=True)]
+
+
+def generate_many(directory, requests, max_tokens=36):
+    """Split on OOM after leaving the handler so failed tensors can be freed."""
+    import torch
+
+    if not requests:
+        return []
+    try:
+        return _decode(directory, requests, max_tokens)
+    except torch.cuda.OutOfMemoryError:
+        if len(requests) == 1:
+            raise
+    torch.cuda.empty_cache()
+    mid = len(requests) // 2
+    return (generate_many(directory, requests[:mid], max_tokens)
+            + generate_many(directory, requests[mid:], max_tokens))
+
+
+def generate(directory: str, paths: list[str], prompt: str):
+    return generate_many(directory, [(paths, prompt)])[0]

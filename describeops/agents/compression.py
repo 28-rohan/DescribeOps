@@ -41,6 +41,9 @@ def compress_text(
     Returns:
         The shortened text.
     """
+    from describeops.llm.vision import generate_many, shared_model
+
+    shared = shared_model() if backend == "local" and model is None else None
     if model is None:
         model = {
             "local": llm_client.DEFAULT_LOCAL_VLM_MODEL,
@@ -56,6 +59,17 @@ def compress_text(
         "sentence -- no quotes, no commentary, no preamble.\n\n"
         f"Original: {text}"
     )
+
+    if shared:
+        # A text-only turn on the existing caption model avoids loading a second VLM.
+        response = llm_client._dispatch_and_log(
+            "s09_solve_compress", "local", shared, db_path,
+            lambda: generate_many(shared, [([], prompt)], max_tokens=40)[0],
+        )
+        line = response.strip().strip('"')
+        if not line or "\n" in line or not any(c.isalpha() for c in line):
+            raise ValueError("invalid compact narration")
+        return line
 
     return llm_client.complete(
         stage="s09_solve_compress",

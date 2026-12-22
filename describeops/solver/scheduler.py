@@ -255,13 +255,14 @@ def solve(
         text = draft["text"]
         duration = draft["min_duration"]
         window = dict(draft["valid_window"])
-        if draft.get("in_shot_only") and duration is None:
+        deferred = duration is None and draft.get("compress_first") and draft.get("in_shot_only")
+        if draft.get("in_shot_only") and duration is None and not deferred:
             reason = "no speech-free interval in shot"
             dropped.append({"shot_index": shot_index, "reason": reason})
             trace.append({"shot_index": shot_index, "step": "drop", "detail": reason})
             continue
 
-        placed = _try_place(shot_index, text, duration, window, working_gaps)
+        placed = None if deferred else _try_place(shot_index, text, duration, window, working_gaps)
         if placed is not None:
             trace.append(
                 {
@@ -277,6 +278,9 @@ def solve(
             {"shot_index": shot_index, "step": "greedy", "detail": "no gap fits (before repairs)"}
         )
 
+        # Duration zero finds windows we could use after shortening.
+        candidates = _find_candidates(0.0, window, working_gaps)
+        target_duration = max((c[2] for c in candidates), default=0.)
         # --- compress ---
         if compress_fn is None or measure_fn is None:
             missing = "compress_fn" if compress_fn is None else "measure_fn"
@@ -284,19 +288,14 @@ def solve(
                 {"shot_index": shot_index, "step": "compress", "detail": f"skipped: no {missing} provided"}
             )
         else:
-            # duration=0.0 finds every window-overlapping gap regardless of
-            # whether the draft's *current* (too-long) duration fits -- we
-            # need this to find a target to compress toward, not to check
-            # if the current duration already fits (it doesn't, or we
-            # wouldn't be here).
-            candidates = _find_candidates(0.0, window, working_gaps)
             if not candidates:
                 trace.append(
                     {"shot_index": shot_index, "step": "compress", "detail": "skipped: no candidate gap to target"}
                 )
             else:
-                target_duration = max(c[2] for c in candidates)
                 try:
+                    if deferred and target_duration < 0.5:
+                        raise ValueError("less than half a second for narration")
                     new_text = compress_fn(text, target_duration)
                     new_duration = measure_fn(new_text)
                 except Exception as exc:  # noqa: BLE001 -- injected callback, must not crash the solve
@@ -316,7 +315,8 @@ def solve(
                             {
                                 "shot_index": shot_index,
                                 "step": "compress",
-                                "detail": f"{duration:.2f}s -> {new_duration:.2f}s, placed at {placed['start']:.2f}s",
+                                "detail": ("unmeasured" if deferred else f"{duration:.2f}s")
+                                          + f" -> {new_duration:.2f}s, placed at {placed['start']:.2f}s",
                             }
                         )
                         placements_by_shot[shot_index] = placed
@@ -329,6 +329,20 @@ def solve(
                                 "detail": f"compressed to {new_duration:.2f}s, still doesn't fit",
                             }
                         )
+
+        if deferred:
+            # A word-rate heuristic can be wrong. Try the original with real
+            # synthesis if the repair failed and there is still usable room.
+            if candidates and target_duration >= 0.5 and measure_fn is not None:
+                duration = measure_fn(text)
+                placed = _try_place(shot_index, text, duration, window, working_gaps)
+                if placed is not None:
+                    placements_by_shot[shot_index] = placed
+                    continue
+            reason = "no fitting speech-free interval in shot"
+            dropped.append({"shot_index": shot_index, "reason": reason})
+            trace.append({"shot_index": shot_index, "step": "drop", "detail": reason})
+            continue
 
         # --- merge ---
         if measure_fn is None:

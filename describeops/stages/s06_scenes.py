@@ -50,6 +50,7 @@ from __future__ import annotations
 import json
 import re
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -305,6 +306,36 @@ def _production_prompt(motion: dict, budget: int, dialogue: list[str], capacity:
     )
 
 
+def _caption_task(previous):
+    task = ("Describe the main visible action and objects in one short sentence. "
+            "Use present tense. No guesses, names or feelings.")
+    if previous:
+        return "Ignore the first (earlier) image except for context. " + task
+    return task
+
+
+def _prefetch(directory, batch, db_path):
+    from describeops.llm.vision import generate_many
+
+    pending, requests = [], []
+    for shot, frames, _ in batch:
+        if vision.notice(shot.get("evidence", {}).get("text", [])):
+            continue
+        previous = shot.get("previous")
+        paths = [previous["path"], *frames] if previous else frames
+        pending.append(shot)
+        requests.append((paths, _caption_task(previous)))
+    if not requests:
+        return
+    start = time.perf_counter()
+    answers = generate_many(directory, requests)
+    elapsed = (time.perf_counter() - start) / len(requests)
+    for shot, (raw, prompt_size, count) in zip(pending, answers, strict=True):
+        llm_client._log_call(db_path, "s06_scenes", "local", directory,
+                             prompt_size, count, 0., elapsed)
+        shot["generated_caption"] = raw
+
+
 def _describe_shot(
     shot: dict[str, Any], backend: str, model: str, db_path: Path,
     dialogue: list[str], gaps: list[dict] | None = None,
@@ -362,13 +393,12 @@ def _describe_shot(
     if candidate:
         from describeops.llm.vision import generate
         paths = image_path if isinstance(image_path, list) else [image_path]
-        task = ("Describe the main visible action and objects in one short sentence. "
-                "Use present tense. No guesses, names or feelings.")
-        if previous:
-            task = "Ignore the first (earlier) image except for context. " + task
-        raw = llm_client._dispatch_and_log(
-            "s06_scenes", "local", candidate, db_path, lambda: generate(candidate, paths, task)
-        )
+        raw = shot.get("generated_caption")
+        if raw is None:
+            raw = llm_client._dispatch_and_log(
+                "s06_scenes", "local", candidate, db_path,
+                lambda: generate(candidate, paths, _caption_task(previous))
+            )
         line = _plain_line(raw, budget)
         if not line:
             return {**base_fields, "error": "unusable alternative caption", "candidate": raw}
@@ -518,34 +548,47 @@ def run(
     scenes = []
     pose, reader = vision.engines() if backend == "local" and gaps is not None else (None, None)
     memory = verification.Memory() if backend == "local" and verification.verifier_path() else None
-    for shot in shots_data["shots"]:
-        paths = shot.get("frame_paths", [])
-        if (pose or reader) and len(paths) >= 3 and all(Path(p).is_file() for p in paths):
-            proof = vision.analyze(paths, pose, reader)
-            if proof:
-                proof["sample_times"] = shot.get("sample_times", [])
-            shot = {**shot, "evidence": proof}
-            if len(paths) > 5:
-                indices = vision.select_frames(proof, len(paths))
-                shot["frame_paths"] = [paths[i] for i in indices]
-                shot["sample_times"] = [shot["sample_times"][i] for i in indices]
-        frames = shot.get("frame_paths") or [shot["keyframe_path"]]
-        previous = None
-        if memory:
-            current, previous = memory.observe(shot, frames)
-            if previous and len(frames) > 1:
-                shot = {**shot, "previous": previous}
-        speech = _dialogue(segments, shot["start"], shot["end"])
-        scene = _describe_shot(shot, backend, model, Path(db_path), speech, gaps)
-        if memory and scene.get("description"):
-            check = verification.verify(
-                scene["description"], current, previous["feature"] if previous else None
-            )
-            scene["verification"] = check
-            scene["verification_frames"] = frames
-            if check["review_reason"]:
-                scene.update(review_only=True, review_reason=check["review_reason"])
-        scenes.append(scene)
+    from describeops.llm.vision import shared_model, batch_size
+
+    directory = shared_model() if backend == "local" else None
+    size = batch_size() if directory else 1
+    shots = shots_data["shots"]
+    for offset in range(0, len(shots), size):
+        batch = []
+        for source in shots[offset:offset+size]:
+            shot = dict(source)
+            paths = shot.get("frame_paths", [])
+            if (pose or reader) and len(paths) >= 3 and all(Path(p).is_file() for p in paths):
+                proof = vision.analyze(paths, pose, reader)
+                if proof:
+                    proof["sample_times"] = shot.get("sample_times", [])
+                shot = {**shot, "evidence": proof}
+                if len(paths) > 5:
+                    indices = vision.select_frames(proof, len(paths))
+                    shot["frame_paths"] = [paths[i] for i in indices]
+                    shot["sample_times"] = [shot["sample_times"][i] for i in indices]
+            frames = shot.get("frame_paths") or [shot["keyframe_path"]]
+            current = previous = None
+            if memory:
+                current, previous = memory.observe(shot, frames)
+                if previous and len(frames) > 1:
+                    shot = {**shot, "previous": previous}
+            batch.append((shot, frames, current))
+        if directory and size > 1:
+            _prefetch(directory, batch, Path(db_path))
+        for shot, frames, current in batch:
+            previous = shot.get("previous")
+            speech = _dialogue(segments, shot["start"], shot["end"])
+            scene = _describe_shot(shot, backend, model, Path(db_path), speech, gaps)
+            if memory and scene.get("description"):
+                check = verification.verify(
+                    scene["description"], current, previous["feature"] if previous else None
+                )
+                scene["verification"] = check
+                scene["verification_frames"] = frames
+                if check["review_reason"]:
+                    scene.update(review_only=True, review_reason=check["review_reason"])
+            scenes.append(scene)
 
     vision.assign_ids(scenes)
     vision.check_activity_changes(scenes)

@@ -21,6 +21,7 @@ No JSON schema here — this is a synthesis utility, not a pipeline stage.
 from __future__ import annotations
 
 import wave
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -52,7 +53,19 @@ def _load_kokoro(model_path: Path, voices_path: Path) -> Any:
             )
         from kokoro_onnx import Kokoro
 
-        _KOKORO_CACHE[cache_key] = Kokoro(str(model_path), str(voices_path))
+        from describeops.llm.vision import shared_model
+
+        if shared_model() and not os.getenv("ONNX_PROVIDER") and hasattr(Kokoro, "from_session"):
+            import onnxruntime as ort
+
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = min(os.cpu_count() or 1, 4)
+            opts.inter_op_num_threads = 1
+            session = ort.InferenceSession(str(model_path), sess_options=opts,
+                                           providers=["CPUExecutionProvider"])
+            _KOKORO_CACHE[cache_key] = Kokoro.from_session(session, str(voices_path))
+        else:
+            _KOKORO_CACHE[cache_key] = Kokoro(str(model_path), str(voices_path))
     return _KOKORO_CACHE[cache_key]
 
 
