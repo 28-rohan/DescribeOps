@@ -1,5 +1,5 @@
-import numpy as np
 import pytest
+import torch
 
 from describeops.stages import verification as check
 
@@ -20,7 +20,7 @@ def test_history_is_bounded_and_never_reads_a_future_frame():
 
 
 def test_memory_prefers_a_related_earlier_shot(monkeypatch):
-    frames = iter([np.array([[1., 0.]]), np.array([[0., 1.]]), np.array([[1., 0.]])])
+    frames = iter([torch.tensor([[1., 0.]]), torch.tensor([[0., 1.]]), torch.tensor([[1., 0.]])])
     monkeypatch.setattr(check, "encode", lambda _: next(frames))
     memory = check.Memory()
     for i in range(3):
@@ -78,3 +78,36 @@ def test_frozen_benchmark_preserves_inputs_and_sampling(tmp_path):
     assert json.loads(original.read_text()) == shots
     with pytest.raises(ValueError):
         prepare(source, tmp_path / "invalid", [1])
+
+
+def test_local_candidate_gets_one_context_frame_but_verification_uses_current(monkeypatch, tmp_path):
+    import json
+    from describeops.llm import vision
+    from describeops.stages import s06_scenes
+
+    shots = [{"shot_index": i, "start": i*4, "end": i*4+4, "keyframe_path": f"{i}.jpg",
+              "frame_paths": [f"{i}-a.jpg", f"{i}-b.jpg", f"{i}-c.jpg"]}
+             for i in range(2)]
+    (tmp_path / "shots.json").write_text(json.dumps({
+        "source_path": "demo", "video_id": "test", "shots": shots,
+    }))
+    monkeypatch.setenv("DESCRIBEOPS_VERIFIER", "fake")
+    monkeypatch.setenv("DESCRIBEOPS_CAPTION_MODEL", "fake")
+    sent, checked = [], []
+
+    def candidate(model, paths, task):
+        sent.append(paths)
+        return "A horse runs.", 12, 4
+
+    def verify(line, frames, previous=None):
+        checked.append((len(frames), previous is not None))
+        return check.decision([.1, .11, .19])
+
+    monkeypatch.setattr(vision, "generate", candidate)
+    monkeypatch.setattr(check, "encode", lambda paths: torch.ones((len(paths), 1)))
+    monkeypatch.setattr(check, "verify", verify)
+    scenes = s06_scenes.run(tmp_path, db_path=tmp_path / "db")["scenes"]
+    assert sent == [shots[0]["frame_paths"], ["0-b.jpg", *shots[1]["frame_paths"]]]
+    assert checked == [(3, False), (3, True)]
+    assert scenes[1]["context_shot"] == 0
+    assert all(s["review_only"] for s in scenes)

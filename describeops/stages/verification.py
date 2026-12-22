@@ -136,4 +136,3 @@ def check_repairs(solved, drafts):
                 continue
         accepted.append(line)
     solved["placements"] = accepted
-

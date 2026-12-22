@@ -48,4 +48,3 @@ def generate(directory: str, paths: list[str], prompt: str):
     with torch.inference_mode():
         tokens = model.generate(**inputs, do_sample=False, max_new_tokens=36, use_cache=True)[0, size:]
     return processor.decode(tokens, skip_special_tokens=True).strip(), size, len(tokens)
-
