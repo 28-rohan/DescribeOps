@@ -35,6 +35,28 @@ from describeops.llm import client as llm_client
 from describeops.solver import scheduler
 
 
+def _suppress_repeats(solved: dict) -> None:
+    """Avoid repeating a sentence across adjacent short narration windows."""
+    repeat_ids = set()
+    last = None
+    for line in sorted(solved["placements"], key=lambda p: p["start"]):
+        if (
+            last is not None
+            and line["shot_index"] == last["shot_index"] + 1
+            and line["start"] - last["start"] <= 20
+            and line["text"].strip().casefold() == last["text"].strip().casefold()
+            and not line.get("merged_shot_indices")
+            and not last.get("merged_shot_indices")
+        ):
+            reason = "same narration as previous shot"
+            shot = line["shot_index"]
+            repeat_ids.add(shot)
+            solved["dropped"].append({"shot_index": shot, "reason": reason})
+            solved["trace"].append({"shot_index": shot, "step": "drop", "detail": reason})
+        last = line
+    solved["placements"] = [p for p in solved["placements"] if p["shot_index"] not in repeat_ids]
+
+
 def run(
     run_dir: str | Path,
     compression_backend: str = "local",
@@ -81,6 +103,7 @@ def run(
         measure_fn=measure_fn,
     )
 
+    _suppress_repeats(solved)
     # Make unscheduled narration editable even when no gap fits the shot.
     by_shot = {d["shot_index"]: d for d in drafts_data["drafts"]}
     for missed in solved["dropped"]:

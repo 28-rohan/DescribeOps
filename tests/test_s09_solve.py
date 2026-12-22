@@ -148,3 +148,20 @@ def test_no_room_keeps_caption_for_review(run_dir_basic):
     assert result["dropped"][0]["text"] == "a description"
     assert result["dropped"][0]["anchor_time"] == 4
     assert result["dropped"][1]["reason"] == "invalid scene"
+
+
+def test_adjacent_exact_repeats_are_suppressed_in_time_order():
+    solved = {
+        "placements": [
+            {"shot_index": i, "text": text, "start": start}
+            for i, start, text in [(2, 16.7, "Two men talk."), (1, 3.3, "Two men talk."),
+                                   (3, 21, "Two men talk."), (4, 47, "Two men talk."),
+                                   (5, 51, "Two men leave."), (8, 61, "Two men leave.")]
+        ],
+        "dropped": [],
+        "trace": [],
+    }
+    s09_solve._suppress_repeats(solved)
+    assert [p["shot_index"] for p in solved["placements"]] == [1, 4, 5, 8]
+    assert [d["shot_index"] for d in solved["dropped"]] == [2, 3]
+    assert len(solved["trace"]) == 2
