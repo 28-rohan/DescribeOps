@@ -314,6 +314,7 @@ def run(
     shot_entity_map: dict[str, list[str]] = {}
     resolution_errors: list[dict[str, Any]] = []
     next_id = 1
+    visual_ids = {}
 
     for offset, scene in enumerate(scenes_data["scenes"]):
         if "error" in scene:
@@ -322,6 +323,8 @@ def run(
         shot_index = scene["shot_index"]
         seen_in_shot: list[str] = []
 
+        people = scene.get("evidence", {}).get("people", [])
+        track = people[0].get("track_id") if len(people) == len(scene.get("entities", [])) == 1 else None
         for entity in scene.get("entities", []):
             desc = entity["desc"]
             attributes = entity.get("attributes", [])
@@ -336,8 +339,14 @@ def run(
                 available = []
             if sum(_label(e["canonical_desc"]) == _label(desc) for e in available) > 1:
                 available = []
-            matched_id = _recent_match(desc, shot_index, available)
-            if not matched_id and offset and backend == "local":
+            visual = track if _traits(desc)[0] else None
+            if visual:
+                available = [e for e in registry if e["entity_id"] == visual_ids.get(visual)
+                             and _compatible(desc, e["canonical_desc"])]
+            matched_id = available[0]["entity_id"] if visual and available else _recent_match(
+                desc, shot_index, available
+            )
+            if not matched_id and not visual and offset and backend == "local":
                 matched_id = _across_cut(
                     scene, scenes_data["scenes"][offset - 1], registry, desc, model, db_path
                 )
@@ -385,6 +394,8 @@ def run(
                 )
                 matched_id = entity_id
 
+            if visual:
+                visual_ids[visual] = matched_id
             if matched_id not in seen_in_shot:
                 seen_in_shot.append(matched_id)
 
@@ -399,6 +410,7 @@ def run(
         "entities": registry,
         "shot_entity_map": shot_entity_map,
         "resolution_errors": resolution_errors,
+        "visual_ids": visual_ids,
     }
 
     (run_dir / "entities.json").write_text(json.dumps(result, indent=2))

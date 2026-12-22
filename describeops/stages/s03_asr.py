@@ -136,7 +136,9 @@ def run(
 
         model = whisperx.load_model(model_name, device, compute_type=compute_type)
         audio = whisperx.load_audio(str(audio_path))
-        transcription = model.transcribe(audio, batch_size=16)
+        # Bound host working memory on sustained CPU transcription.
+        transcription = model.transcribe(audio, batch_size=4 if device == "cpu" else 16)
+        del model
 
     language = transcription["language"]
     aligned = {"segments": []}

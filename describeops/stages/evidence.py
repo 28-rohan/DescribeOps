@@ -1,0 +1,210 @@
+"""Optional CPU evidence for local, chronological shot analysis."""
+from __future__ import annotations
+
+import importlib.util
+import os
+import re
+from functools import lru_cache
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+
+@lru_cache(maxsize=1)
+def engines():
+    if os.getenv("DESCRIBEOPS_EVIDENCE", "auto").lower() in {"off", "0"}:
+        return None, None
+    pose = reader = None
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+    except ImportError:
+        pass
+    else:
+        reader = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1)
+    model = Path(os.getenv("DESCRIBEOPS_POSE_MODEL", ".cache/pose_landmarker_lite.task"))
+    if model.is_file() and importlib.util.find_spec("mediapipe"):
+        import mediapipe as mp
+
+        pose = mp.tasks.vision.PoseLandmarker.create_from_options(
+            mp.tasks.vision.PoseLandmarkerOptions(
+                base_options=mp.tasks.BaseOptions(model_asset_path=str(model)), num_poses=4
+            )
+        )
+    return pose, reader
+
+
+def _words(reader, image):
+    height, width = image.shape[:2]
+    result = {}
+    for quad, text, confidence in reader(image)[0] or []:
+        key = re.sub(r"\W", "", text.casefold())
+        if confidence < .88 or len(key) < 4 or len(text) > 80:
+            continue
+        x, y, w, h = cv2.boundingRect(np.asarray(quad, dtype=np.float32))
+        centrality = 1 - abs((x + w / 2) / width - .5) - abs((y + h / 2) / height - .5)
+        result[key] = (text, h / height * (.5 + centrality), x / width, y / height)
+    return result
+
+
+def confirmed_text(first, second):
+    matches = [value for key, value in first.items() if key in second
+               and abs(value[2] - second[key][2]) + abs(value[3] - second[key][3]) < .08]
+    return [v[0] for v in sorted(matches, key=lambda v: -v[1])[:16]]
+
+
+def notice(words):
+    keys = {re.sub(r"\W", "", word.lower()) for word in words}
+    if keys & {"softwareupdate", "systemupdate", "appupdate"} and any(
+        k.startswith(("install", "download", "updatenow")) for k in keys
+    ):
+        return "A software update prompt appears."
+    if "lowbattery" in keys and any("charge" in k or "power" in k for k in keys):
+        return "A low battery warning appears."
+    return None
+
+
+def _bodies(engine, frame):
+    import mediapipe as mp
+
+    image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+    bodies = []
+    for pts in engine.detect(image).pose_landmarks:
+        if min(pts[i].visibility for i in (11, 12)) < .65:
+            continue
+        x, y = np.mean([(pts[i].x, pts[i].y) for i in (11, 12)], axis=0)
+        radius = abs(pts[11].x - pts[12].x) * .32
+        if radius < .025 or not 0 < x < 1 or not 0 < y < 1:
+            continue
+        h, w = frame.shape[:2]
+        patch = frame[int(y*h):int((y+radius)*h), int(max(0, x-radius)*w):int((x+radius)*w)]
+        if patch.size == 0:
+            continue
+        hist = cv2.calcHist([cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)], [0, 1, 2],
+                            None, [8, 3, 3], [0, 180, 0, 256, 0, 256])
+        inverted = all(pts[i].visibility > .7 and pts[i].y < y - .12 for i in (27, 28))
+        raised = all(pts[i].visibility > .7 and pts[i].y < y - .08 for i in (15, 16))
+        bodies.append((float(x), float(y), (hist / hist.sum()).flatten(), inverted, raised))
+    return bodies
+
+
+def similarity(a, b):
+    return float(np.minimum(a, b).sum())
+
+
+def tracks(frames):
+    active = []
+    for i, bodies in enumerate(frames):
+        used = set()
+        for x, y, hist, inverted, raised in bodies:
+            choices = []
+            for j, t in enumerate(active):
+                if j in used or i - t[-1][0] > 2:
+                    continue
+                _, px, py, ph, *_ = t[-1]
+                distance = abs(x-px) + abs(y-py)
+                score = similarity(hist, ph)
+                if distance < .35 and score > .55:
+                    choices.append((score - distance, j))
+            choices.sort(reverse=True)
+            if not choices or (len(choices) > 1 and choices[0][0] - choices[1][0] < .1):
+                active.append([])
+                j = len(active) - 1
+            else:
+                j = choices[0][1]
+            used.add(j)
+            active[j].append((i, x, y, hist, inverted, raised))
+    result = []
+    for t in active:
+        if len(t) < 2:
+            continue
+        result.append({
+            "centers": [[i, round(x, 3), round(y, 3)] for i, x, y, *_ in t],
+            "appearance": np.mean([p[3] for p in t], axis=0).round(4).tolist(),
+            "inverted": sum(bool(p[4]) for p in t) >= 2,
+            "arms_up": sum(bool(p[5]) for p in t) >= 2,
+        })
+    return result
+
+
+def object_motion(frames):
+    """Track textured points through the shot, subtract median camera movement."""
+    gray = [cv2.cvtColor(cv2.resize(f, (320, 180)), cv2.COLOR_BGR2GRAY) for f in frames]
+    points = cv2.goodFeaturesToTrack(gray[0], 100, .02, 8)
+    if points is None:
+        return []
+    ids = np.arange(len(points))
+    paths = {int(i): [p[0].round().astype(int).tolist()] for i, p in enumerate(points)}
+    offset = np.zeros((1, 2))
+    for a, b in zip(gray, gray[1:]):
+        nxt, status, err = cv2.calcOpticalFlowPyrLK(a, b, points, None)
+        back, valid, _ = cv2.calcOpticalFlowPyrLK(b, a, nxt, None)
+        keep = ((status & valid).ravel().astype(bool) & (err.ravel() < 20)
+                & (np.linalg.norm(back - points, axis=2).ravel() < 1.5))
+        if keep.sum() < 5:
+            break
+        delta = np.median((nxt - points)[keep], axis=0)
+        offset += delta
+        ids, points = ids[keep], nxt[keep]
+        for i, p in zip(ids, (points - offset)[:, 0]):
+            paths[int(i)].append(p.round().astype(int).tolist())
+    return [p for p in paths.values() if len(p) >= 3 and np.linalg.norm(
+        np.subtract(p[-1], p[0])) > 8][:12]
+
+
+def analyze(paths, pose, reader):
+    frames = [cv2.imread(str(p)) for p in paths]
+    if any(f is None for f in frames):
+        return {}
+    mid = len(frames) // 2
+    words = []
+    if reader:
+        first = _words(reader, frames[mid])
+        if first:
+            words = confirmed_text(first, _words(reader, frames[mid-1]))
+    people = tracks([_bodies(pose, frame) for frame in frames]) if pose else []
+    return {"text": words, "people": people, "point_tracks": object_motion(frames)}
+
+
+def assign_ids(scenes):
+    registry = {}
+    for scene in scenes:
+        idx = scene["shot_index"]
+        people = scene.get("evidence", {}).get("people", [])
+        matches = []
+        for person in people:
+            scores = sorted(((similarity(person["appearance"], hist), key)
+                             for key, (last, hist) in registry.items() if 0 < idx-last <= 6),
+                            reverse=True)
+            matches.append(scores[0][1] if scores and scores[0][0] >= .87
+                           and (len(scores) == 1 or scores[0][0]-scores[1][0] > .1) else None)
+        for p, match in zip(people, matches):
+            if not match or matches.count(match) != 1:
+                match = f"track_{len(registry)+1}"
+            registry[match] = (idx, p["appearance"])
+            p["track_id"] = match
+
+
+
+def dense_enabled():
+    return (os.getenv("DESCRIBEOPS_EVIDENCE", "auto").lower() not in {"off", "0"}
+            and importlib.util.find_spec("mediapipe") is not None
+            and Path(os.getenv("DESCRIBEOPS_POSE_MODEL", ".cache/pose_landmarker_lite.task")).is_file())
+
+
+def select_frames(proof, count):
+    """Keep both endpoints, midpoint and the strongest changes either side."""
+    scores = [0.] * count
+    for track in proof.get("people", []):
+        points = track["centers"]
+        for (_, x, y), (i, xx, yy) in zip(points, points[1:]):
+            scores[i] += abs(x-xx) + abs(y-yy)
+    for path in proof.get("point_tracks", []):
+        for i, (a, b) in enumerate(zip(path, path[1:]), 1):
+            scores[i] += float(np.linalg.norm(np.subtract(a, b))) / 320
+    mid = count // 2
+
+    def peak(start, stop):
+        return max(range(start, stop), key=lambda i: (scores[i], -abs(i-(start+stop-1)/2)))
+
+    return [0, peak(1, mid), mid, peak(mid+1, count-1), count-1]

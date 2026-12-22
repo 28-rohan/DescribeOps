@@ -54,6 +54,7 @@ from typing import Any
 
 from describeops.llm import client as llm_client
 from describeops.stages.motion import measure
+from describeops.stages import evidence as vision
 
 
 _SPECULATIVE = re.compile(
@@ -322,6 +323,14 @@ def _describe_shot(
     if not separate:
         prompt += (' Return only JSON with description (sentence), people (array of visual labels),'
                    ' setting (string), on_screen_text (array) and plot_salience (1-5).')
+    proof = shot.get("evidence", {})
+    people = proof.get("people", [])
+    if any(t["inverted"] for t in people):
+        prompt += " Check the upside-down body position and describe the physical action."
+    elif any(t["arms_up"] for t in people):
+        prompt += " Check the raised arms and describe what they do."
+    if proof.get("text"):
+        prompt += " Prioritize any foreground warning or dialog over background text."
     base_fields = {
         "shot_index": shot["shot_index"],
         "start": shot["start"],
@@ -334,6 +343,13 @@ def _describe_shot(
         "available_sec": capacity,
     }
 
+    if proof:
+        base_fields["evidence"] = proof
+        alert = vision.notice(proof["text"])
+        if alert:
+            return {**base_fields, **_metadata(json.dumps({
+                "description": alert, "plot_salience": 5, "on_screen_text": proof["text"]
+            }))}
     text = llm_client.describe_image(
         stage="s06_scenes",
         model=model,
@@ -410,6 +426,24 @@ def _describe_shot(
             return {**base_fields, "error": "visual recheck inconclusive", "candidate": line}
         scene["description"] = revised
         scene["actions"] = [revised]
+    if proof:
+        scene["on_screen_text"] = proof["text"]
+        line = scene["description"]
+        if re.search(r"\b(?:uneven|parallel) bars\b", line, re.I):
+            # Apparatus subtype is unreliable in a distant view.
+            line = re.sub(r"\b(?:uneven|parallel) bars\b", "the bars", line, flags=re.I)
+            line = re.sub(r"\bthe the bars\b", "the bars", line, flags=re.I)
+            scene.update(description=line, actions=[line])
+        if re.search(r"\b(?:dancing|dances|attacks?|piano|tennis|stands on|"
+                     r"lying on|shoots?|stabs?|punches?|kicks?|grabs?)\b", line, re.I):
+            verdict = llm_client.describe_image(
+                stage="s06_check", model=model, image_path=image_path,
+                prompt=("Is every subject, object and action in this caption clearly visible? "
+                        "If uncertain answer NO. Answer only YES or NO. Caption " + json.dumps(line)),
+                max_tokens=5, backend=backend, db_path=db_path,
+            )
+            if verdict.strip().strip(".").upper() != "YES":
+                base_fields.update(review_reason="visual check inconclusive", review_only=True)
     return {**base_fields, **scene}
 
 
@@ -450,11 +484,23 @@ def run(
     gap_path = run_dir / "gaps.json"
     gaps = json.loads(gap_path.read_text())["gaps"] if gap_path.exists() else None
     scenes = []
+    pose, reader = vision.engines() if backend == "local" and gaps is not None else (None, None)
     for shot in shots_data["shots"]:
+        paths = shot.get("frame_paths", [])
+        if (pose or reader) and len(paths) >= 3 and all(Path(p).is_file() for p in paths):
+            proof = vision.analyze(paths, pose, reader)
+            if proof:
+                proof["sample_times"] = shot.get("sample_times", [])
+            shot = {**shot, "evidence": proof}
+            if len(paths) > 5:
+                indices = vision.select_frames(proof, len(paths))
+                shot["frame_paths"] = [paths[i] for i in indices]
+                shot["sample_times"] = [shot["sample_times"][i] for i in indices]
         speech = _dialogue(segments, shot["start"], shot["end"])
         scene = _describe_shot(shot, backend, model, Path(db_path), speech, gaps)
         scenes.append(scene)
 
+    vision.assign_ids(scenes)
     result: dict[str, Any] = {
         "video_id": shots_data["video_id"],
         "source_path": shots_data["source_path"],

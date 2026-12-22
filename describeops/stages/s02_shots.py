@@ -178,6 +178,11 @@ def run(run_dir: str | Path) -> dict[str, Any]:
     try:
         for i, (start, end) in enumerate(scenes):
             times = _samples(start, end, media["fps"])
+            if len(times) == 5 or (len(times) == 3 and end - start >= 4):
+                from describeops.stages.evidence import dense_enabled
+
+                if dense_enabled():
+                    times = [start + (end - start) * (j + .5) / 9 for j in range(9)]
             paths = []
             for j, t in enumerate(times):
                 middle = j == len(times) // 2

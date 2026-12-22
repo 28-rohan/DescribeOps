@@ -66,4 +66,3 @@ def test_echo_and_appearance_guards():
     assert _echoes_dialogue("Time to go!", ["Now it's time to go."])
     assert not _echoes_dialogue("She moves.", ["She moves."])
     assert not _compatible("long-haired man", "bald man")
-
