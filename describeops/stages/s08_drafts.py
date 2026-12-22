@@ -190,6 +190,14 @@ def run(
                 messages=[{"role": "user", "content": _build_draft_prompt(scene, entity_descs)}],
                 backend=backend, db_path=db_path, max_tokens=64,
             ).strip()
+            if text and scene.get("verification_frames"):
+                from describeops.stages import verification
+                reason = "visual verifier unavailable for rewritten draft"
+                if verification.verifier_path():
+                    frames = verification.encode(scene["verification_frames"])
+                    reason = verification.verify(text, frames)["review_reason"]
+                if reason:
+                    scene.update(review_only=True, review_reason=reason)
 
         prev_setting = scene["setting"]
 
@@ -216,7 +224,8 @@ def run(
                 "priority": priority,
                 "min_duration": min_duration,
                 "review_reason": scene.get("review_reason") if scene.get("review_only") else None,
-                "in_shot_only": scene.get("available_sec") is not None,
+                "in_shot_only": scene.get("available_sec") is not None or bool(scene.get("review_only")),
+                "verification_frames": scene.get("verification_frames"),
                 "valid_window": {
                     "earliest": anchor_time if temporal else max(0.0, anchor_time - _LOOKBACK_SECONDS),
                     "latest": scene["end"] if temporal or anchor_time == 0 else anchor_time,

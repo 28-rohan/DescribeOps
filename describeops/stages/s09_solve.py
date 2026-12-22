@@ -103,6 +103,9 @@ def run(
         measure_fn=measure_fn,
     )
 
+    from describeops.stages.verification import check_repairs
+
+    check_repairs(solved, drafts_data["drafts"])
     _suppress_repeats(solved)
     # Make unscheduled narration editable even when no gap fits the shot.
     by_shot = {d["shot_index"]: d for d in drafts_data["drafts"]}

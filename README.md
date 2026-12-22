@@ -131,3 +131,15 @@ From the repo root, run `uv sync --locked --extra evidence` to install optional 
 Local generation samples up to nine frames with pose enabled. It sends up to five to the vision model and stores the supporting observations in scenes.json. Point trajectories describe local movement. Pose tracks use shoulder positions and clothing colors. Track IDs are temporary guesses within a video. Similar clothes, cuts and occlusion can cause incorrect matches. Review them before relying on identities. The system does not perform face identification.
 
 OCR requires repeated text at similar screen locations. Specific foreground alerts take priority over background text. Selected high-risk action phrases trigger a second visual question. An inconclusive answer leaves an editable suggestion outside the automatic voice track. The second check uses the same vision model and can repeat its mistakes. Review every line before release.
+
+## Phase 5.5 visual verification and model comparison
+
+Local experiments are opt-in. Set the following environment variables before starting the CLI or Studio worker. Use local Hugging Face model directories containing the configuration, weights, processor and tokenizer. No model weights are stored in Git.
+
+- `DESCRIBEOPS_CAPTION_MODEL` selects a local SmolVLM Instruct (256M or 500M) or Qwen3-VL 2B Instruct for visual captions. SmolVLM uses FP16, Qwen3-VL uses NF4. The existing text model still handles continuity and compression. Alternative captions skip the separate Qwen metadata pass, so compare the overall caption configurations, including metadata differences.
+- `DESCRIBEOPS_VERIFIER` points to a local copy of openai/clip-vit-base-patch32. This enables both CLIP scoring and visual context from the previous four shots within 30 seconds. Only one similar previous frame can enter the prompt. The verifier scores the current shot separately. No future frames are read. CLIP similarities are heuristic and cannot establish a specific action, identity or relationship.
+- Missing variables preserve the existing model path. Set the Phase 5 evidence extra and pose asset as described above for dense sampling. On a small GPU, use a separate process per model so cached weights are released.
+
+Inspect `scenes.json` for the source of earlier context, cosine scores, omission checks and review reasons. Weak matches remain editable. S8 and S9 recheck changed wording before it can enter the automatic audio track. Human edits still need review.
+
+To time a local configuration, run `python -m eval.benchmark_vision WARMUP_RUN SOURCE_RUN NEW_OUTPUT 10 11 24 25 40 42 57 58 60 61 81` with a warmup containing shot zero and an existing source run with those shot indices. Select indices appropriate to your footage. The benchmark reads the saved input artifacts, writes a separate output, synchronizes CUDA and reports S6 only. It records wall and awake time separately on Windows. Score missed descriptions as zero even when held for manual review. The benchmark does not read reference text.

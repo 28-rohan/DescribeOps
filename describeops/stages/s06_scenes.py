@@ -49,11 +49,13 @@ from __future__ import annotations
 
 import json
 import re
+import os
 from pathlib import Path
 from typing import Any
 
 from describeops.llm import client as llm_client
 from describeops.stages.motion import measure
+from describeops.stages import verification
 from describeops.stages import evidence as vision
 
 
@@ -350,17 +352,40 @@ def _describe_shot(
             return {**base_fields, **_metadata(json.dumps({
                 "description": alert, "plot_salience": 5, "on_screen_text": proof["text"]
             }))}
-    text = llm_client.describe_image(
-        stage="s06_scenes",
-        model=model,
-        image_path=image_path,
-        prompt=prompt,
-        max_tokens=48 if separate else 160,
-        backend=backend,
-        db_path=db_path,
-    )
+    candidate = os.getenv("DESCRIBEOPS_CAPTION_MODEL") if backend == "local" else None
+    previous = shot.get("previous")
+    if previous:
+        base_fields["context_shot"] = previous["shot_index"]
+        image_path = [previous["path"], *image_path]
+        prompt = ("First image is earlier context only. Describe only the remaining current frames. "
+                  + prompt)
+    if candidate:
+        from describeops.llm.vision import generate
+        paths = image_path if isinstance(image_path, list) else [image_path]
+        task = ("Describe the main visible action and objects in one short sentence. "
+                "Use present tense. No guesses, names or feelings.")
+        if previous:
+            task = "Ignore the first (earlier) image except for context. " + task
+        raw = llm_client._dispatch_and_log(
+            "s06_scenes", "local", candidate, db_path, lambda: generate(candidate, paths, task)
+        )
+        line = _plain_line(raw, budget)
+        if not line:
+            return {**base_fields, "error": "unusable alternative caption", "candidate": raw}
+        base_fields["caption_model"] = candidate
+        text = line
+    else:
+        text = llm_client.describe_image(
+            stage="s06_scenes",
+            model=model,
+            image_path=image_path,
+            prompt=prompt,
+            max_tokens=48 if separate else 160,
+            backend=backend,
+            db_path=db_path,
+        )
 
-    if separate and (caption := _plain_line(text, budget)):
+    if (separate or candidate) and (caption := _plain_line(text, budget)):
         if motion.get("grid") and re.search(
             r"\b(video call|video chat|video conferenc\w*|virtual meeting|online meeting|zoom meeting)\b",
             caption, re.I,
@@ -368,7 +393,7 @@ def _describe_shot(
             # Geometry establishes a grid; only visual confirmation supplies its purpose.
             caption = "A video call grid."
         evidence = _metadata("{}")
-        if _needs_details(caption, capacity):
+        if not candidate and _needs_details(caption, capacity):
             details = llm_client.describe_image(
                 stage="s06_details", model=model, image_path=image_path,
                 prompt=(f"Prior visual labels (may be absent): []. Nearby speech: []. {_DETAILS}"
@@ -411,7 +436,9 @@ def _describe_shot(
 
     line = scene["description"]
     echo = _echoes_dialogue(line, dialogue)
-    if echo or _SPECULATIVE.search(line):
+    if candidate and (echo or _SPECULATIVE.search(line)):
+        base_fields.update(review_only=True, review_reason="speech echo or speculation")
+    elif echo or _SPECULATIVE.search(line):
         # Ask again from pixels alone, without showing the speculation.
         revised = llm_client.describe_image(
             stage="s06_check", model=model, image_path=image_path,
@@ -439,7 +466,7 @@ def _describe_shot(
             line = re.sub(r"\b(?:uneven|parallel) bars\b", "the bars", line, flags=re.I)
             line = re.sub(r"\bthe the bars\b", "the bars", line, flags=re.I)
             scene.update(description=line, actions=[line])
-        if re.search(r"\b(?:dancing|dances|attacks?|piano|tennis|stands on|"
+        if not candidate and re.search(r"\b(?:dancing|dances|attacks?|piano|tennis|stands on|"
                      r"lying on|shoots?|stabs?|punches?|kicks?|grabs?)\b", line, re.I):
             verdict = llm_client.describe_image(
                 stage="s06_check", model=model, image_path=image_path,
@@ -490,6 +517,7 @@ def run(
     gaps = json.loads(gap_path.read_text())["gaps"] if gap_path.exists() else None
     scenes = []
     pose, reader = vision.engines() if backend == "local" and gaps is not None else (None, None)
+    memory = verification.Memory() if backend == "local" and verification.verifier_path() else None
     for shot in shots_data["shots"]:
         paths = shot.get("frame_paths", [])
         if (pose or reader) and len(paths) >= 3 and all(Path(p).is_file() for p in paths):
@@ -501,8 +529,22 @@ def run(
                 indices = vision.select_frames(proof, len(paths))
                 shot["frame_paths"] = [paths[i] for i in indices]
                 shot["sample_times"] = [shot["sample_times"][i] for i in indices]
+        frames = shot.get("frame_paths") or [shot["keyframe_path"]]
+        previous = None
+        if memory:
+            current, previous = memory.observe(shot, frames)
+            if previous and len(frames) > 1:
+                shot = {**shot, "previous": previous}
         speech = _dialogue(segments, shot["start"], shot["end"])
         scene = _describe_shot(shot, backend, model, Path(db_path), speech, gaps)
+        if memory and scene.get("description"):
+            check = verification.verify(
+                scene["description"], current, previous["feature"] if previous else None
+            )
+            scene["verification"] = check
+            scene["verification_frames"] = frames
+            if check["review_reason"]:
+                scene.update(review_only=True, review_reason=check["review_reason"])
         scenes.append(scene)
 
     vision.assign_ids(scenes)
