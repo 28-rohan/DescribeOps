@@ -149,7 +149,7 @@ def object_motion(frames):
         for i, p in zip(ids, (points - offset)[:, 0]):
             paths[int(i)].append(p.round().astype(int).tolist())
     return [p for p in paths.values() if len(p) >= 3 and np.linalg.norm(
-        np.subtract(p[-1], p[0])) > 8][:12]
+        np.subtract(p[-1], p[0])) > 8]
 
 
 def analyze(paths, pose, reader):
@@ -163,7 +163,9 @@ def analyze(paths, pose, reader):
         if first:
             words = confirmed_text(first, _words(reader, frames[mid-1]))
     people = tracks([_bodies(pose, frame) for frame in frames]) if pose else []
-    return {"text": words, "people": people, "point_tracks": object_motion(frames)}
+    paths = object_motion(frames)
+    return {"text": words, "people": people, "point_tracks": paths[:12],
+            "moving_regions": moving_regions(paths)}
 
 
 def assign_ids(scenes):
@@ -176,7 +178,7 @@ def assign_ids(scenes):
             scores = sorted(((similarity(person["appearance"], hist), key)
                              for key, (last, hist) in registry.items() if 0 < idx-last <= 6),
                             reverse=True)
-            matches.append(scores[0][1] if scores and scores[0][0] >= .87
+            matches.append(scores[0][1] if scores and scores[0][0] >= .79
                            and (len(scores) == 1 or scores[0][0]-scores[1][0] > .1) else None)
         for p, match in zip(people, matches):
             if not match or matches.count(match) != 1:
@@ -208,3 +210,101 @@ def select_frames(proof, count):
         return max(range(start, stop), key=lambda i: (scores[i], -abs(i-(start+stop-1)/2)))
 
     return [0, peak(1, mid), mid, peak(mid+1, count-1), count-1]
+
+
+def moving_regions(paths):
+    """Group nearby points with similar motion into anonymous box tracks."""
+    if not paths:
+        return []
+    starts = np.array([path[0] for path in paths])
+    changes = np.array([path[2] for path in paths]) - starts
+    seen = set()
+    boxes = []
+    for i in range(len(paths)):
+        if i in seen:
+            continue
+        near = np.linalg.norm(starts - starts[i], axis=1) <= 48
+        alike = np.linalg.norm(changes - changes[i], axis=1) <= 7
+        group = [j for j in np.flatnonzero(near & alike) if j not in seen]
+        if len(group) < 3:
+            continue
+        seen.update(group)
+        track = []
+        for frame in range(max(len(paths[j]) for j in group)):
+            pts = np.array([paths[j][frame] for j in group if frame < len(paths[j])])
+            if len(pts) < 3:
+                break
+            track.append([*pts.min(axis=0).tolist(), *pts.max(axis=0).tolist()])
+        boxes.append(track)
+    return boxes
+
+
+_LOCATION = re.compile(
+    r"\s+(?:in|near|at|inside|outside|within|from)\s+(?:the\s+)?"
+    r"(?P<name>[A-Z][a-zA-Z'-]+(?:\s+[A-Z][a-zA-Z'-]+){0,5})[.]?$"
+)
+
+
+def remove_unverified_place(line, words):
+    match = _LOCATION.search(line)
+    if not match:
+        return line
+    name = re.sub(r"\W", "", match["name"].casefold())
+    if any(name in re.sub(r"\W", "", word.casefold()) for word in words):
+        return line
+    prefix = line[:match.start()].rstrip(", ")
+    if len(prefix.split()) < 3:
+        return line
+    return prefix + "."
+
+
+def opening_title(words, caption, budget):
+    """Only accept a multi-line heading with a subordinate line, not a name tag."""
+    if len(words) < 2 or not re.match(r"^(on|of|in|at|for|from|by)\s", words[1]):
+        return caption
+    title = words[0]
+    if not re.fullmatch(r"[A-Z][a-z]+(?: [A-Z][a-z]+){1,4}", title):
+        return caption
+    heading = f'Title, {title}.'
+    # Omit the subtitle if it duplicates the place already shown under the heading.
+    prefix = re.split(r"\s+(?:on|in|at|near) the [A-Z]", caption, maxsplit=1)[0].rstrip(".")
+    if prefix.startswith("A herd of ") and " stands " in prefix:
+        prefix = prefix.removeprefix("A herd of ").capitalize().replace(" stands ", " stand ", 1)
+    combined = f"{heading} {prefix}."
+    return combined if len(combined.split()) <= budget and len(prefix.split()) >= 3 else caption
+
+
+_ACTIVITY = re.compile(
+    r"\b(table tennis|ping[ -]?pong|tennis|badminton|pool|billiards|snooker|"
+    r"baseball|hockey|basketball|soccer|football|golf|volleyball|squash|"
+    r"piano|guitar|violin|drums|chess|boxing|wrestling)\b", re.I
+)
+
+
+def activity(line):
+    match = _ACTIVITY.search(line)
+    if not match:
+        return None
+    name = match[0].lower()
+    if name.startswith("ping"):
+        return "table tennis"
+    if name == "pool":
+        return "billiards" if re.search(r"\b(play\w* pool|pool table)\b", line, re.I) else None
+    return name
+
+
+def check_activity_changes(scenes):
+    """Hold short conflicting cutaways bracketed by the same activity for review."""
+    labels = [activity(s.get("description", "")) for s in scenes]
+    for i, scene in enumerate(scenes):
+        if (not labels[i] or "evidence" not in scene or scene["end"] - scene["start"] > 5
+                or scene.get("review_only")):
+            continue
+        left = {labels[j] for j in range(max(0, i-6), i)
+                if labels[j] and scene["start"] - scenes[j]["end"] <= 15}
+        right = {labels[j] for j in range(i+1, min(len(scenes), i+7))
+                 if labels[j] and scenes[j]["start"] - scene["end"] <= 15}
+        support = left & right
+        if (len(support) == 1 and labels[i] not in support
+                and labels[i] not in [activity(t) for t in scene["evidence"].get("text", [])]):
+            scene.update(review_only=True, review_reason="activity conflicts with surrounding shots")

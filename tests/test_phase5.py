@@ -67,3 +67,38 @@ def test_visual_ids_never_override_incompatible_labels(tmp_path):
     ids = result["shot_entity_map"]
     assert ids["0"] == ids["1"] != ids["2"]
 
+
+
+def test_region_tracks_require_shared_motion():
+    paths = [[[x, 10], [x+6, 11], [x+12, 12]] for x in [5, 10, 18, 207]]
+    paths.append([[11, 12], [2, 9], [0, 8]])
+    assert ev.moving_regions(paths) == [[[5, 10, 18, 10], [11, 11, 24, 11], [17, 12, 30, 12]]]
+
+
+def test_location_requires_visual_text():
+    line = "Bison cross a road in Yellowstone National Park."
+    assert ev.remove_unverified_place(line, []) == "Bison cross a road."
+    assert ev.remove_unverified_place(line, ["Yellowstone National Park"]) == line
+    assert ev.remove_unverified_place("A woman stands in a field.", []) == "A woman stands in a field."
+
+
+def test_opening_title_respects_budget_and_avoids_lower_thirds():
+    words = ["Wild Horses", "on the North Coast"]
+    line = "Horses stand in a field on the North Coast."
+    assert ev.opening_title(words, line, 10) == "Title, Wild Horses. Horses stand in a field."
+    assert ev.opening_title(words, line, 5) == line
+    assert ev.opening_title(["John Smith", "Game Warden"], line, 14) == line
+
+
+def test_bracketed_activity_conflict_preserves_draft():
+    scenes = [{"start": i*3, "end": i*3+3, "description": text, "evidence": {"text": []}}
+              for i, text in enumerate(["Playing golf.", "A man plays guitar.", "Golf resumes."])]
+    ev.check_activity_changes(scenes)
+    assert scenes[1]["review_only"] and scenes[1]["description"] == "A man plays guitar."
+    assert "review_only" not in scenes[0]
+    assert ev.activity("A swimmer enters the pool.") is None
+    assert ev.activity("Playing ping pong.") == ev.activity("Table tennis.")
+    scenes[1].pop("review_only")
+    scenes[1]["evidence"]["text"] = ["Guitar"]
+    ev.check_activity_changes(scenes)
+    assert "review_only" not in scenes[1]

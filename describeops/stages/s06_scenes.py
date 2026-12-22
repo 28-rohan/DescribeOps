@@ -428,7 +428,12 @@ def _describe_shot(
         scene["actions"] = [revised]
     if proof:
         scene["on_screen_text"] = proof["text"]
-        line = scene["description"]
+        line = vision.remove_unverified_place(scene["description"], proof["text"])
+        if line != scene["description"]:
+            base_fields["review_reason"] = "removed unconfirmed location"
+        if shot["shot_index"] == 0 and not people:
+            line = vision.opening_title(proof["text"], line, budget)
+        scene.update(description=line, actions=[line])
         if re.search(r"\b(?:uneven|parallel) bars\b", line, re.I):
             # Apparatus subtype is unreliable in a distant view.
             line = re.sub(r"\b(?:uneven|parallel) bars\b", "the bars", line, flags=re.I)
@@ -501,6 +506,7 @@ def run(
         scenes.append(scene)
 
     vision.assign_ids(scenes)
+    vision.check_activity_changes(scenes)
     result: dict[str, Any] = {
         "video_id": shots_data["video_id"],
         "source_path": shots_data["source_path"],
