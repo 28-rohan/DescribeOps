@@ -342,7 +342,8 @@ def run(
             visual = track if _traits(desc)[0] else None
             if visual:
                 available = [e for e in registry if e["entity_id"] == visual_ids.get(visual)
-                             and _compatible(desc, e["canonical_desc"])]
+                             and _compatible(desc, e["canonical_desc"])
+                             and _compatible(desc, e["mentions"][-1]["desc"])]
             matched_id = available[0]["entity_id"] if visual and available else _recent_match(
                 desc, shot_index, available
             )

@@ -83,13 +83,33 @@ def _bodies(engine, frame):
         hist = cv2.calcHist([cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)], [0, 1, 2],
                             None, [8, 3, 3], [0, 180, 0, 256, 0, 256])
         inverted = all(pts[i].visibility > .7 and pts[i].y < y - .12 for i in (27, 28))
-        raised = all(pts[i].visibility > .7 and pts[i].y < y - .08 for i in (15, 16))
+        # Hidden wrists give no evidence of a down position.
+        wrists = [pts[i].y - y for i in (15, 16) if pts[i].visibility > .7]
+        raised = None
+        if len(wrists) == 2:
+            if max(wrists) < -.08:
+                raised = True
+            elif min(wrists) > .04:
+                raised = False
         bodies.append((float(x), float(y), (hist / hist.sum()).flatten(), inverted, raised))
     return bodies
 
 
 def similarity(a, b):
     return float(np.minimum(a, b).sum())
+
+
+def _arm_change(track):
+    """Require two observations on each side of a transition, with no dropped frame."""
+    for a, b, c, d in zip(track, track[1:], track[2:], track[3:]):
+        if d[0] - a[0] != 3:
+            continue
+        states = [row[5] for row in (a, b, c, d)]
+        if states == [False, False, True, True]:
+            return "up"
+        if states == [True, True, False, False]:
+            return "down"
+    return None
 
 
 def tracks(frames):
@@ -122,6 +142,7 @@ def tracks(frames):
             "centers": [[i, round(x, 3), round(y, 3)] for i, x, y, *_ in t],
             "appearance": np.mean([p[3] for p in t], axis=0).round(4).tolist(),
             "inverted": sum(bool(p[4]) for p in t) >= 2,
+            "arm_change": _arm_change(t),
             "arms_up": sum(bool(p[5]) for p in t) >= 2,
         })
     return result
@@ -170,12 +191,14 @@ def analyze(paths, pose, reader):
 
 def assign_ids(scenes):
     registry = {}
+    anchors = {}
     for scene in scenes:
         idx = scene["shot_index"]
         people = scene.get("evidence", {}).get("people", [])
         matches = []
         for person in people:
-            scores = sorted(((similarity(person["appearance"], hist), key)
+            scores = sorted(((min(similarity(person["appearance"], hist),
+                                  similarity(person["appearance"], anchors[key])), key)
                              for key, (last, hist) in registry.items() if 0 < idx-last <= 6),
                             reverse=True)
             matches.append(scores[0][1] if scores and scores[0][0] >= .79
@@ -183,6 +206,7 @@ def assign_ids(scenes):
         for p, match in zip(people, matches):
             if not match or matches.count(match) != 1:
                 match = f"track_{len(registry)+1}"
+            anchors.setdefault(match, p["appearance"])
             registry[match] = (idx, p["appearance"])
             p["track_id"] = match
 

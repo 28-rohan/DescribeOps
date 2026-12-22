@@ -57,7 +57,7 @@ from typing import Any
 from describeops.llm import client as llm_client
 from describeops.stages.motion import measure
 from describeops.stages import verification
-from describeops.stages import evidence as vision
+from describeops.stages import evidence as vision, grounding
 
 
 _SPECULATIVE = re.compile(
@@ -306,14 +306,6 @@ def _production_prompt(motion: dict, budget: int, dialogue: list[str], capacity:
     )
 
 
-def _caption_task(previous):
-    task = ("Describe the main visible action and objects in one short sentence. "
-            "Use present tense. No guesses, names or feelings.")
-    if previous:
-        return "Ignore the first (earlier) image except for context. " + task
-    return task
-
-
 def _prefetch(directory, batch, db_path):
     from describeops.llm.vision import generate_many
 
@@ -324,7 +316,7 @@ def _prefetch(directory, batch, db_path):
         previous = shot.get("previous")
         paths = [previous["path"], *frames] if previous else frames
         pending.append(shot)
-        requests.append((paths, _caption_task(previous)))
+        requests.append((paths, grounding.task(previous, shot.get("evidence", {}))))
     if not requests:
         return
     start = time.perf_counter()
@@ -397,7 +389,7 @@ def _describe_shot(
         if raw is None:
             raw = llm_client._dispatch_and_log(
                 "s06_scenes", "local", candidate, db_path,
-                lambda: generate(candidate, paths, _caption_task(previous))
+                lambda: generate(candidate, paths, grounding.task(previous, shot.get("evidence", {})))
             )
         line = _plain_line(raw, budget)
         if not line:
@@ -506,6 +498,8 @@ def _describe_shot(
             )
             if verdict.strip().strip(".").upper() != "YES":
                 base_fields.update(review_reason="visual check inconclusive", review_only=True)
+    if candidate:
+        grounding.ground(scene, proof)
     return {**base_fields, **scene}
 
 

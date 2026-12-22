@@ -149,3 +149,9 @@ To time a local configuration, run `python -m eval.benchmark_vision WARMUP_RUN S
 For the benchmark configuration, set `DESCRIBEOPS_CAPTION_MODEL=.cache/qwen32b` and `DESCRIBEOPS_VERIFIER=.cache/clip32` to the local Qwen3-VL and CLIP model directories. Use the Phase 5.5 model dependencies. Keep verification enabled when comparing coverage.
 
 Generation groups four windows per vision pass and splits batches on GPU memory exhaustion. Set `DESCRIBEOPS_BATCH_SIZE` from 1 to 6 to tune this. The caption model also shortens narration. Speech timing uses measured audio and caches up to 96 synthesized results for export. Set `DESCRIBEOPS_ASR_CPU=1` to force CPU transcription or `DESCRIBEOPS_PERFORMANCE=off` to disable the Qwen3 performance path. The audio cache remains enabled.
+
+### Phase 7 character and action checks
+
+The local caption model uses pose changes to focus on hands and body movement. Two visible observations on either side of an arm transition are required. Repeated single-person captions can share an anonymous entity when the appearance matches both the first and latest observations. These IDs are local to a run. Similar clothing can still cause false matches. Uncertain descriptions remain available for review.
+
+For a paired evaluation, use the same original video with the Phase 6 and Phase 7 checkouts, keeping the described soundtrack separate. Run `python -m eval.phase4 pairs.json events.csv` with a manifest mapping each film key to its two run directories in that order. The keys in `eval/golden/phase7.json` refer to Tape Territory editions. Their reference events are paraphrased from transcribed described mixes with approximate timing. Inner Sanctum discloses AI-assisted writing and synthetic speech with manual checking. The Killer Shrews has unverified authorship. Keep these results separate from human-authored AD benchmarks. Score the central action manually and review extra claims separately.
