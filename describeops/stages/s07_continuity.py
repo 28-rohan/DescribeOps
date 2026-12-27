@@ -225,6 +225,31 @@ def _compatible(left: str, right: str) -> bool:
     return not (a[1] and b[1] and a[1] != b[1])
 
 
+def _consistent_view(scene, earlier):
+    # A clothing histogram alone is weak evidence, especially on monochrome film.
+    # For anonymous captions require a repeated view. A changed angle may fragment
+    # one identity, but should not transfer it to another actor.
+    if scene["shot_index"] - earlier["shot_index"] > 6:
+        return False
+    paths = [item.get("keyframe_path") for item in (scene, earlier)]
+    if not any(paths):
+        return True  # Legacy metadata without a frame reference.
+    import cv2
+
+    vectors = []
+    for path in paths:
+        if not path or not Path(path).is_file():
+            return False
+        frame = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        if frame is None:
+            return False
+        tile = cv2.resize(frame, (16, 12), interpolation=cv2.INTER_AREA).astype(float)
+        if tile.std() < 5:
+            return False
+        vectors.append(((tile - tile.mean()) / tile.std()).ravel())
+    return float(np.mean(vectors[0] * vectors[1])) >= .5
+
+
 def _recent_match(desc: str, shot_index: int, candidates: list[dict]) -> str | None:
     # Generic labels ("a man") cannot establish identity on their own.
     label = _label(desc)
@@ -315,6 +340,7 @@ def run(
     resolution_errors: list[dict[str, Any]] = []
     next_id = 1
     visual_ids = {}
+    by_index = {s["shot_index"]: s for s in scenes_data["scenes"] if "error" not in s}
 
     for offset, scene in enumerate(scenes_data["scenes"]):
         if "error" in scene:
@@ -344,6 +370,10 @@ def run(
                 available = [e for e in registry if e["entity_id"] == visual_ids.get(visual)
                              and _compatible(desc, e["canonical_desc"])
                              and _compatible(desc, e["mentions"][-1]["desc"])]
+                if available and scene.get("caption_model"):
+                    last = available[0]["mentions"][-1]["shot_index"]
+                    if not _consistent_view(scene, by_index[last]):
+                        available = []
             matched_id = available[0]["entity_id"] if visual and available else _recent_match(
                 desc, shot_index, available
             )

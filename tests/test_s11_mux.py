@@ -207,3 +207,23 @@ def test_mux_blocks_unsafe_rendered_audio(run_dir_with_clips, start, reason):
     with pytest.raises(s11_mux.MuxError, match=reason):
         s11_mux.run(run_dir_with_clips)
     assert not (run_dir_with_clips / "output.mp4").exists()
+
+
+def test_long_mix_preserves_offsets_and_samples(tmp_path):
+    import wave
+
+    clips = []
+    for i, start in enumerate([0.125, 2.3736]):
+        path = tmp_path / f"{i}.wav"
+        with wave.open(str(path), "wb") as audio:
+            audio.setparams((1, 2, 1000, 0, "NONE", "not compressed"))
+            audio.writeframes(bytes([i+1, 0]) * 10)
+        clips.append({"start": start, "audio_path": str(path)})
+    single = s11_mux._narration_mix(clips[::-1], tmp_path / "mix.wav")
+    assert len(single) == 1 and single[0]["start"] == 0
+    with wave.open(single[0]["audio_path"]) as audio:
+        assert audio.getnframes() == 2384
+        assert audio.readframes(125) == bytes(250)
+        assert audio.readframes(10) == bytes([1, 0]) * 10
+        assert audio.readframes(2239) == bytes(4478)
+        assert audio.readframes(10) == bytes([2, 0]) * 10

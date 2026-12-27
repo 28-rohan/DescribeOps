@@ -133,6 +133,27 @@ def _validate_audio(run_dir: Path, clips: list[dict[str, Any]]) -> None:
         previous_end = end
 
 
+def _narration_mix(clips, destination):
+    """Assemble validated, non-overlapping PCM without one FFmpeg input per line."""
+    fmt = None
+    with wave.open(str(destination), "wb") as out:
+        for clip in sorted(clips, key=lambda c: c["start"]):
+            with wave.open(str(clip["audio_path"]), "rb") as src:
+                current = (src.getnchannels(), src.getsampwidth(), src.getframerate())
+                if fmt is None:
+                    fmt = current
+                    out.setparams(src.getparams())
+                elif fmt != current:
+                    raise MuxError("Inconsistent narration WAV formats. Rerun speech synthesis.")
+                channels, width, rate = fmt
+                offset = round(round(clip["start"] * 1000) * rate / 1000)
+                silence = bytes([128 if width == 1 else 0]) * (channels * width)
+                while out.tell() < offset:
+                    out.writeframesraw(silence * min(rate, offset - out.tell()))
+                out.writeframesraw(src.readframes(src.getnframes()))
+    return [{"start": 0, "audio_path": str(destination)}]
+
+
 def run(run_dir: str | Path) -> dict[str, Any]:
     """Mux the original video with the AD audio track and captions.
 
@@ -165,6 +186,10 @@ def run(run_dir: str | Path) -> dict[str, Any]:
     gaps = json.loads(gaps_path.read_text()) if gaps_path.is_file() else {}
     bed = Path(gaps["audio_path"]) if gaps.get("synthetic_silence") else None
     cmd = _build_ffmpeg_command(source_path, clips, captions_path, output_path, bed)
+    # Windows CreateProcess limits the entire command to 32,767 UTF-16 units.
+    if clips and len(subprocess.list2cmdline(cmd).encode("utf-16-le")) > 60_000:
+        single = _narration_mix(clips, run_dir / "narration.wav")
+        cmd = _build_ffmpeg_command(source_path, single, captions_path, output_path, bed)
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         print(f"command failed: {' '.join(cmd)}")

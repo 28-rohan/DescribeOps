@@ -53,3 +53,20 @@ def test_strip_intent_and_check_serial_number():
         scene = {"description": line}
         grounding.ground(scene, {"text": words})
         assert scene["description"] == expected
+
+
+def test_anonymous_links_require_repeated_view(tmp_path):
+    import cv2
+    import numpy as np
+
+    left = np.zeros((32, 32), dtype=np.uint8)
+    left[:, :16] = 255
+    scenes = []
+    for index, frame in enumerate((left, left, 255 - left, left * 0)):
+        path = tmp_path / f"{index}.png"
+        assert cv2.imwrite(str(path), frame)
+        scenes.append({"keyframe_path": str(path), "shot_index": index})
+    assert s07_continuity._consistent_view(scenes[1], scenes[0])
+    assert not s07_continuity._consistent_view(scenes[2], scenes[1])
+    assert not s07_continuity._consistent_view(scenes[3], scenes[2])
+    assert not s07_continuity._consistent_view(dict(scenes[1], shot_index=10), scenes[0])
