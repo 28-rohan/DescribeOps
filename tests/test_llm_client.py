@@ -381,3 +381,17 @@ def test_multiple_calls_accumulate(tmp_path, monkeypatch):
 
     calls = llm_client.get_calls(db_path)
     assert [c["stage"] for c in calls] == ["s06_scenes", "s08_drafts"]
+
+
+@pytest.mark.parametrize("count", [1, 3, 5])
+def test_local_frame_budget_and_order(tmp_path, monkeypatch, count):
+    paths = [f"{i}.jpg" for i in range(count)]
+
+    def inspect(model, messages, **kwargs):
+        images = messages[0]["content"][:-1]
+        assert [item["image"] for item in images] == paths
+        assert sum(item["max_pixels"] for item in images) <= 384 * 28**2
+        return "ok", 1, 1
+
+    monkeypatch.setattr(llm_client, "_call_local", inspect)
+    llm_client.describe_image("vision", "model", paths, "prompt", db_path=tmp_path / "db")

@@ -1,0 +1,98 @@
+{
+  "west6": {
+    "source": "https://catalog.afi.com/Catalog/moviedetails/31841",
+    "clip": "The Great Train Robbery (1903). Complete 711 s Wikimedia Commons yt.webm edition. First five checks repeat the opening, remaining checks extend the AFI synopsis with manual picture alignment. All checks scored once per film.",
+    "events": [
+      [
+        19.3,
+        38,
+        "Two armed men confront the operator."
+      ],
+      [
+        38,
+        49,
+        "A paper changes hands at the window."
+      ],
+      [
+        49,
+        85.4,
+        "The men tie up the operator on the floor."
+      ],
+      [
+        85.4,
+        110,
+        "The men hide at the water tower."
+      ],
+      [
+        103,
+        148,
+        "A train stops beside the tower."
+      ],
+      [
+        190,
+        214,
+        "Smoke fills the mail car after a blast."
+      ],
+      [
+        214,
+        258,
+        "Two men struggle on the train."
+      ],
+      [
+        259,
+        290,
+        "The engine separates from the cars."
+      ],
+      [
+        290,
+        372,
+        "Passengers line up along the railroad tracks."
+      ],
+      [
+        332,
+        377,
+        "A fleeing passenger falls to the ground."
+      ],
+      [
+        395,
+        430,
+        "The locomotive recedes into the distance."
+      ],
+      [
+        441,
+        473,
+        "The men cross a stream."
+      ],
+      [
+        470,
+        490,
+        "Men mount or ride their horses."
+      ],
+      [
+        492,
+        538,
+        "A girl helps the operator on the floor."
+      ],
+      [
+        539,
+        590,
+        "People dance in a hall."
+      ],
+      [
+        590,
+        628,
+        "Riders gallop through the woods."
+      ],
+      [
+        635,
+        685,
+        "A gunfight occurs among the trees."
+      ],
+      [
+        686,
+        700,
+        "A gunman aims or fires toward the camera."
+      ]
+    ]
+  }
+}

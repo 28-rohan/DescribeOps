@@ -471,3 +471,42 @@ def test_merge_appends_to_existing_repairs_applied():
     assert placements[0]["repairs_applied"] == ["compress", "merge"]
     assert placements[0]["merged_shot_indices"] == [1]
     assert placements[0]["text"] == "B. A-short"
+
+
+def test_backfill_before_higher_priority_line():
+    drafts = [_draft(1, "early", 3, 1, 2), _draft(2, "late", 12, 5, 2)]
+    result = scheduler.solve(drafts, [_gap(0, 12)])
+    assert not result["dropped"]
+    assert {p["shot_index"]: p["start"] for p in result["placements"]} == {1: 0, 2: 4}
+
+
+def test_backfill_middle_preserves_both_pauses():
+    drafts = [
+        _draft(1, "first", 2, 5, 2),
+        _draft(2, "last", 9, 4, 2, earliest=6),
+        _draft(3, "middle", 6, 2, 4 - 2 * _PADDING),
+    ]
+    result = scheduler.solve(drafts, [_gap(0, 9)])
+    assert not result["dropped"]
+    assert _placements_by_shot(result)[3]["start"] == pytest.approx(2 + _PADDING)
+
+
+def test_millisecond_delay_cannot_round_into_protected_time():
+    drafts = [_draft(0, "first", 2, 5, 1.0002), _draft(1, "last", 4, 4, 1)]
+    placed = _placements_by_shot(scheduler.solve(drafts, [_gap(0.1501, 4)]))
+    assert placed[0]["start"] == 0.151
+    assert placed[1]["start"] == 1.402
+
+
+def test_temporal_shot_cannot_relocate_into_earlier_scene():
+    d = dict(_draft(2, "The door opens.", 5, 3, 2, 5, 8), in_shot_only=True)
+    result = scheduler.solve([d], [_gap(2, 5)])
+    assert not result["placements"]
+    assert "in shot" in result["dropped"][0]["reason"]
+
+
+def test_blocked_draft_skips_repair_callbacks():
+    d = dict(_draft(1, "A bus stops.", 2, 1, None, 2, 4), in_shot_only=True)
+    result = scheduler.solve([d], [], compress_fn=pytest.fail, measure_fn=pytest.fail)
+    assert len(result["dropped"]) == 1
+    assert result["trace"][0]["step"] == "drop"

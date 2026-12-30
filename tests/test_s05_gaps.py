@@ -29,7 +29,7 @@ class _FakeClassifier:
 def _patch_transformers(monkeypatch, labels):
     fake_classifier = _FakeClassifier(labels)
     monkeypatch.setattr(
-        transformers, "pipeline", lambda task, model=None: fake_classifier
+        transformers, "pipeline", lambda task, model=None, device=None: fake_classifier
     )
     return fake_classifier
 

@@ -1,7 +1,7 @@
 [project]
 name = "describeops"
 version = "0.1.0"
-description = "Add your description here"
+description = "Generate, schedule and render timed audio descriptions for video"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -20,11 +20,19 @@ dependencies = [
     "python-dotenv>=1.2.2",
     "sentence-transformers>=5.6.0",
     "accelerate>=1.14.0",
-    "torch>=2.8.0",
+    "torch==2.8.0",
+    "torchaudio==2.8.0",
+    "torchvision==0.23.0",
     "chromadb>=1.5.9",
     "fastapi>=0.139.0",
     "uvicorn[standard]>=0.50.0",
     "python-multipart>=0.0.32",
+]
+
+[project.optional-dependencies]
+evidence = [
+    "rapidocr-onnxruntime==1.4.4",
+    "mediapipe==1.5.0",
 ]
 
 [project.scripts]
@@ -44,6 +52,8 @@ packages = ["describeops"]
 # newest prebuilt wheel available for this torch version and is backward
 # compatible with newer drivers).
 torch = { index = "pytorch-cu129" }
+torchaudio = { index = "pytorch-cu129" }
+torchvision = { index = "pytorch-cu129" }
 
 [[tool.uv.index]]
 name = "pytorch-cu129"

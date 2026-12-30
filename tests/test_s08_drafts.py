@@ -96,7 +96,7 @@ def test_drafts_produces_expected_schema_and_skips_error_shots(run_dir_basic, mo
     assert draft0["text"] == "description 1"
     assert draft0["anchor_time"] == 0.0
     assert draft0["min_duration"] == 1.5
-    assert draft0["valid_window"] == {"earliest": 0.0, "latest": 0.0}
+    assert draft0["valid_window"] == {"earliest": 0.0, "latest": 2.0}
 
     drafts_json_path = run_dir_basic / "drafts.json"
     assert drafts_json_path.is_file()
@@ -203,3 +203,38 @@ def test_drafts_is_rerunnable(run_dir_basic, monkeypatch):
     second = s08_drafts.run(run_dir_basic)
 
     assert first == second
+
+def test_grounded_line_uses_shot_window_and_no_extra_generation(run_dir_basic, monkeypatch):
+    path = run_dir_basic / "scenes.json"
+    data = json.loads(path.read_text())
+    data["model"] = llm_client.DEFAULT_LOCAL_VLM_MODEL
+    data["scenes"][2].update(description="She opens her eyes.", sample_times=[4.2, 5, 5.8])
+    path.write_text(json.dumps(data))
+    calls = _patch_backends(monkeypatch)
+    result = s08_drafts.run(run_dir_basic)
+    assert len(calls) == 2
+    assert result["drafts"][2]["text"] == "She opens her eyes."
+    assert result["drafts"][2]["valid_window"] == {"earliest": 4, "latest": 6}
+
+
+def test_drafting_excludes_future_character_state(run_dir_basic, monkeypatch):
+    path = run_dir_basic / "entities.json"
+    data = json.loads(path.read_text())
+    data["entities"][0]["attributes"].append("injured later")
+    path.write_text(json.dumps(data))
+    calls = _patch_backends(monkeypatch)
+    s08_drafts.run(run_dir_basic)
+    assert "injured later" not in calls[0]["messages"][0]["content"]
+
+
+def test_speech_blocked_caption_is_kept_without_tts(run_dir_basic, monkeypatch):
+    path = run_dir_basic / "scenes.json"
+    data = json.loads(path.read_text())
+    data["scenes"][0]["available_sec"] = 0
+    path.write_text(json.dumps(data))
+    _patch_backends(monkeypatch)
+    measured = []
+    monkeypatch.setattr(tts, "measure_duration", lambda text: measured.append(text) or 1.25)
+    drafts = s08_drafts.run(run_dir_basic)["drafts"]
+    assert drafts[0]["text"] and drafts[0]["min_duration"] is None
+    assert measured == [drafts[1]["text"], drafts[2]["text"]]

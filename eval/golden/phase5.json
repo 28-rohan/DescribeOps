@@ -1,0 +1,19 @@
+{
+  "full": {
+    "source": "https://www.nps.gov/grca/learn/nature/bison.htm",
+    "clip": "NPS Bison Management on the North Rim of Grand Canyon National Park. Entire 579 s film. Original 360p edition 91e4124e, extended described edition 616ca042. Sampled events beyond the Phase 4 excerpt, aligned by image to the original.",
+    "events": [
+      [61.7, 68.9, "Bison are harnessed to a carriage."],
+      [68.9, 73.8, "An old photograph shows a herd on a plain."],
+      [144.7, 151.4, "The grass is grazed down."],
+      [151.4, 157.9, "A fence separates meadow near the trees."],
+      [295.6, 305.8, "Bison leave a trailer."],
+      [317.6, 324.3, "A herd crosses a road while cars wait."],
+      [418.3, 422.7, "Workers close livestock gates."],
+      [422.7, 425.4, "An employee takes a blood sample."],
+      [427.1, 430.8, "A worker holds a tracking collar."],
+      [430.8, 436.4, "Trucks tow livestock trailers."],
+      [541.9, 557.2, "A group of bison stands in open grassland."]
+    ]
+  }
+}

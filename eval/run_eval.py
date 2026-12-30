@@ -4,7 +4,7 @@ Computes the metrics from plan §2 that are derived purely from existing
 pipeline artifacts -- no hand-labeling or extra LLM calls required:
 
 - **Timing violations**: placements from S9's `schedule.json` that overlap
-  a speech region from S4's `speech_map.json`. Must be 0 -- the solver only
+  a VAD speech region or a transcribed word. Must be 0 -- the solver only
   places into gaps computed as speech's complement (S5), so a nonzero count
   here indicates padding/rounding drift worth investigating, not a solver bug
   per se.
@@ -22,7 +22,7 @@ of scope here -- they need a golden set with real human tracks, not yet
 sourced.
 
 Input: `run_dir/schedule.json` (S9) and `run_dir/speech_map.json` (S4),
-plus the shared `llm/client.py` cost-log SQLite database.
+plus the run-local `llm_costs.sqlite3` database.
 
 Output JSON (`eval.json`)::
 
@@ -119,7 +119,7 @@ def compute_cost_breakdown(db_path: str | Path, video_duration_sec: float) -> di
     }
 
 
-def run(run_dir: str | Path, db_path: str | Path) -> dict[str, Any]:
+def run(run_dir: str | Path, db_path: str | Path | None = None) -> dict[str, Any]:
     """Compute the mechanical eval metrics and write eval.json.
 
     Args:
@@ -141,9 +141,16 @@ def run(run_dir: str | Path, db_path: str | Path) -> dict[str, Any]:
     schedule = json.loads(schedule_path.read_text())
     speech_map = json.loads(speech_map_path.read_text())
 
+    transcript = run_dir / "transcript.json"
+    if transcript.is_file():
+        words = json.loads(transcript.read_text())["words"]
+        speech_map["speech_regions"].extend(words)
     timing_violations = compute_timing_violations(schedule, speech_map)
     gap_fit_rate = compute_gap_fit_rate(schedule)
-    cost_breakdown = compute_cost_breakdown(db_path, speech_map["duration_sec"])
+    local_db = run_dir / "llm_costs.sqlite3"
+    if db_path is not None and (run_dir / "run.json").exists() and Path(db_path).resolve() != local_db.resolve():
+        raise ValueError("managed runs must use their own cost database")
+    cost_breakdown = compute_cost_breakdown(db_path or local_db, speech_map["duration_sec"])
 
     result: dict[str, Any] = {
         "video_id": schedule["video_id"],

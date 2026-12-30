@@ -46,10 +46,13 @@ this stage is idempotent and safe to re-run via `describeops run
 from __future__ import annotations
 
 import json
+import gc
+import os
+import warnings
 from pathlib import Path
 from typing import Any
 
-import whisperx
+from describeops.stages._audio import load_pcm16_mono
 
 
 class ASRError(RuntimeError):
@@ -73,7 +76,7 @@ def _write_srt(segments: list[dict[str, Any]], srt_path: Path) -> None:
         lines.append(f"{start_ts} --> {end_ts}")
         lines.append(segment["text"].strip())
         lines.append("")
-    srt_path.write_text("\n".join(lines))
+    srt_path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def _clean_words(raw_words: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -92,10 +95,26 @@ def _clean_words(raw_words: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return words
 
 
+def _gpu_speech(model_name):
+    from describeops.llm.vision import shared_model
+
+    if (not shared_model() or model_name not in {"tiny", "base", "small", "medium"}
+            or os.getenv("DESCRIBEOPS_ASR_CPU") == "1"):
+        return False
+    import torch
+
+    return torch.cuda.is_available() and torch.cuda.mem_get_info()[0] >= 4 * 1024**3
+
+
+def _transcribe(whisperx, name, audio, device, compute_type):
+    model = whisperx.load_model(name, device, compute_type=compute_type)
+    return model.transcribe(audio, batch_size=4)
+
+
 def run(
     run_dir: str | Path,
     model_name: str = "medium",
-    device: str = "cpu",
+    device: str = "auto",
     compute_type: str = "int8",
 ) -> dict[str, Any]:
     """Transcribe the ingested audio with WhisperX and write transcript.json.
@@ -103,7 +122,7 @@ def run(
     Args:
         run_dir: run directory containing `media.json` (from S1 ingest).
         model_name: WhisperX/Whisper model to load (e.g. "medium", "large-v3").
-        device: "cpu" or "cuda".
+        device: "cpu", "cuda" or "auto" for memory-checked GPU use.
         compute_type: ctranslate2 compute type (e.g. "int8", "float16").
 
     Returns:
@@ -117,24 +136,54 @@ def run(
         )
 
     media = json.loads(media_json_path.read_text())
-    if not media["has_audio"] or not media["audio_path"]:
+    if not (media["has_audio"] or media.get("synthetic_silence")) or not media["audio_path"]:
         raise ASRError(f"no audio track to transcribe for video {media['video_id']}")
 
     audio_path = Path(media["audio_path"])
     if not audio_path.is_file():
         raise FileNotFoundError(f"audio file not found: {audio_path}")
 
-    model = whisperx.load_model(model_name, device, compute_type=compute_type)
-    audio = whisperx.load_audio(str(audio_path))
-    transcription = model.transcribe(audio, batch_size=16)
+    # Only exact digital silence qualifies. Quiet or noisy speech still
+    # goes through the usual transcription and independent VAD checks.
+    samples = load_pcm16_mono(audio_path)
+    digital_silence = bool(samples.size and not samples.any())
+    del samples
+    auto = device == "auto"
+    if auto:
+        device = "cpu"
+    if digital_silence:
+        transcription = {"language": "und", "segments": []}
+    else:
+        import whisperx
+
+        audio = whisperx.load_audio(str(audio_path))
+        if auto and _gpu_speech(model_name):
+            import torch
+
+            try:
+                transcription = _transcribe(whisperx, model_name, audio, "cuda", "int8_float16")
+                device = "cuda"
+            except (RuntimeError, ValueError, OSError) as exc:
+                warnings.warn(f"CUDA speech recognition failed, retrying on CPU: {exc}", stacklevel=2)
+            gc.collect()
+            torch.cuda.empty_cache()
+            if device == "cpu":
+                transcription = _transcribe(whisperx, model_name, audio, device, compute_type)
+        else:
+            transcription = _transcribe(whisperx, model_name, audio, device, compute_type)
 
     language = transcription["language"]
-    align_model, metadata = whisperx.load_align_model(
-        language_code=language, device=device
-    )
-    aligned = whisperx.align(
-        transcription["segments"], align_model, metadata, audio, device
-    )
+    aligned = {"segments": []}
+    if transcription["segments"]:
+        # Keep the alignment model off the GPU in auto mode so long
+        # utterances cannot compete with the cached visual models.
+        align_device = "cpu" if auto else device
+        align_model, metadata = whisperx.load_align_model(
+            language_code=language, device=align_device
+        )
+        aligned = whisperx.align(
+            transcription["segments"], align_model, metadata, audio, align_device
+        )
 
     segments = []
     all_words = []
@@ -158,6 +207,8 @@ def run(
         "source_path": media["source_path"],
         "audio_path": str(audio_path),
         "language": language,
+        "digital_silence": digital_silence,
+        "asr_device": None if digital_silence else device,
         "model": model_name,
         "segments": segments,
         "words": all_words,

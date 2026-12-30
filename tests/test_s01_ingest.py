@@ -103,3 +103,35 @@ def test_ingest_is_rerunnable(synthetic_video, tmp_path):
     assert len(list(Path(first["frames_dir"]).glob("frame_*.jpg"))) == len(
         first["frames"]
     )
+
+
+def test_video_only_cli_bed_survives_export(synthetic_video_no_audio, tmp_path):
+    import json
+    import wave
+
+    from describeops.stages import s11_mux
+
+    folder = tmp_path / "run"
+    media = s01_ingest.run(synthetic_video_no_audio, folder, fill_silence=True)
+    assert not media["has_audio"] and media["synthetic_silence"]
+    with wave.open(media["audio_path"]) as wav:
+        assert wav.getnframes() == 48000
+        assert not any(wav.readframes(48000))
+    voice = folder / "test.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "sine=frequency=500:duration=1", str(voice)], check=True)
+    (folder / "gaps.json").write_text(json.dumps({
+        "audio_path": media["audio_path"], "duration_sec": 3, "synthetic_silence": True,
+        "gaps": [{"class": "clear", "start": .15, "end": 2.85}],
+    }))
+    (folder / "ad_audio.json").write_text(json.dumps({
+        "source_path": media["source_path"], "video_id": "test",
+        "clips": [{"shot_index": 0, "audio_path": str(voice), "start": .5}],
+    }))
+    output = s11_mux.run(folder)
+    for stream in (0, 1):
+        audio = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-i", output["output_path"],
+            "-map", f"0:a:{stream}", "-f", "s16le", "-",
+        ])
+        assert len(audio) > 0 and any(audio) == bool(stream)

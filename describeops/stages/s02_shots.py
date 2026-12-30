@@ -1,8 +1,8 @@
 """S2 — shots.
 
 Reads S1's `media.json`, runs PySceneDetect (`ContentDetector`) over the
-source video to find shot boundaries, and extracts one representative
-keyframe per shot (at the shot's midpoint) via ffmpeg. Writes `shots.json`
+source video to find shot boundaries, and extracts ordered samples within each shot.
+The midpoint remains available as a standalone keyframe. Writes `shots.json`
 into the run directory, alongside a `shot_keyframes/` directory.
 
 Input: `run_dir/media.json`, as written by `s01_ingest.run`.
@@ -20,7 +20,8 @@ Output JSON (`shots.json`), all timestamps float seconds from video start::
                 "start": float,
                 "end": float,
                 "duration": float,
-                "keyframe_path": str
+                "keyframe_path": str,
+                "frame_paths": [str], "sample_times": [float]
             }
         ]
     }
@@ -36,10 +37,13 @@ this stage is idempotent and safe to re-run via `describeops run
 from __future__ import annotations
 
 import json
+import math
+import statistics
 import shutil
 from pathlib import Path
 from typing import Any
 
+import cv2
 from scenedetect import ContentDetector, detect
 
 from describeops.stages._ffmpeg import run_cmd
@@ -55,7 +59,12 @@ def _detect_scenes(
     scene_list = detect(str(video_path), ContentDetector())
     if not scene_list:
         return [(0.0, fallback_duration)]
-    return [(start.seconds, end.seconds) for start, end in scene_list]
+    shots = [(start.seconds, end.seconds) for start, end in scene_list]
+    # ContentDetector can leave a flash-length tail at EOF. Keep its time
+    # in the preceding narration window instead of narrating it in isolation.
+    if len(shots) > 1 and shots[-1][1] - shots[-1][0] < 0.25:
+        shots[-2:] = [(shots[-2][0], shots[-1][1])]
+    return shots
 
 
 def _extract_keyframe(video_path: Path, time_sec: float, output_path: Path) -> None:
@@ -78,8 +87,65 @@ def _extract_keyframe(video_path: Path, time_sec: float, output_path: Path) -> N
         )
 
 
+def _long_windows(video_path: Path, scenes: list[tuple[float, float]], fps: float):
+    """Recover high-contrast monochrome cuts and cap narration windows at 20 s."""
+    if all(end - start <= 20 for start, end in scenes):
+        return scenes
+    windows = []
+    capture = cv2.VideoCapture(str(video_path))
+    try:
+        for start, end in scenes:
+            if end - start <= 20:
+                windows.append((start, end))
+                continue
+            scores = []
+            previous = None
+            step = max(1, round(fps / 3))
+            if capture.set(cv2.CAP_PROP_POS_MSEC, 1000 * start):
+                for i in range(int((end - start) * fps)):
+                    if not capture.grab():
+                        break
+                    if i % step:
+                        continue
+                    ok, image = capture.retrieve()
+                    if not ok:
+                        break
+                    thumb = cv2.cvtColor(cv2.resize(image, (64, 36)), cv2.COLOR_BGR2GRAY)
+                    if previous is not None:
+                        scores.append((float(cv2.absdiff(thumb, previous).mean()), start + i / fps))
+                    previous = thumb
+            cuts = _cut_points(scores, start, end)
+            for left, right in zip(cuts, cuts[1:]):
+                count = math.ceil((right - left) / 20)
+                points = [left + (right - left) * i / count for i in range(count)] + [right]
+                windows.extend(zip(points, points[1:]))
+    finally:
+        capture.release()
+    return windows
+
+
+def _cut_points(scores: list[tuple[float, float]], start: float, end: float) -> list[float]:
+    if not scores:
+        return [start, end]
+    threshold = max(32.0, 3.5 * statistics.median(score for score, _ in scores))
+    cuts = [start, end]
+    for score, t in sorted(scores, reverse=True):
+        if score < threshold:
+            break
+        if all(abs(t - other) >= 1.0 for other in cuts):
+            cuts.append(t)
+    return sorted(cuts)
+
+
+def _samples(start: float, end: float, fps: float) -> list[float]:
+    # Stay off cut boundaries and bound the image budget.
+    span = end - start
+    count = 1 if span * fps < 4 else 5 if span >= 10 else 3
+    return [start + span * (i + 0.5) / count for i in range(count)]
+
+
 def run(run_dir: str | Path) -> dict[str, Any]:
-    """Detect shots in the ingested video and extract one keyframe per shot.
+    """Detect shots in the ingested video and extract chronological samples.
 
     Args:
         run_dir: run directory containing `media.json` (from S1 ingest).
@@ -100,6 +166,7 @@ def run(run_dir: str | Path) -> dict[str, Any]:
         raise FileNotFoundError(f"source video not found: {video_path}")
 
     scenes = _detect_scenes(video_path, media["duration_sec"])
+    scenes = _long_windows(video_path, scenes, media["fps"])
 
     keyframes_dir = run_dir / "shot_keyframes"
     if keyframes_dir.exists():
@@ -107,19 +174,37 @@ def run(run_dir: str | Path) -> dict[str, Any]:
     keyframes_dir.mkdir(parents=True)
 
     shots = []
-    for i, (start, end) in enumerate(scenes):
-        midpoint = start + (end - start) / 2
-        keyframe_path = keyframes_dir / f"shot_{i:04d}.jpg"
-        _extract_keyframe(video_path, midpoint, keyframe_path)
-        shots.append(
-            {
-                "shot_index": i,
-                "start": start,
-                "end": end,
-                "duration": end - start,
-                "keyframe_path": str(keyframe_path),
-            }
-        )
+    capture = cv2.VideoCapture(str(video_path))
+    try:
+        for i, (start, end) in enumerate(scenes):
+            times = _samples(start, end, media["fps"])
+            if len(times) == 5 or (len(times) == 3 and end - start >= 4):
+                from describeops.stages.evidence import dense_enabled
+
+                if dense_enabled():
+                    times = [start + (end - start) * (j + .5) / 9 for j in range(9)]
+            paths = []
+            for j, t in enumerate(times):
+                middle = j == len(times) // 2
+                dest = keyframes_dir / (f"shot_{i:04d}.jpg" if middle else f"sample_{i:04d}_{j}.jpg")
+                ok, frame = (capture.read() if capture.set(cv2.CAP_PROP_POS_MSEC, t * 1000)
+                             else (False, None))
+                if ok:
+                    encoded, jpeg = cv2.imencode(".jpg", frame)
+                    if not encoded:
+                        raise ShotDetectionError(f"Cannot encode frame at {t}s")
+                    dest.write_bytes(jpeg.tobytes())
+                else:
+                    _extract_keyframe(video_path, t, dest)
+                if not dest.is_file():
+                    raise ShotDetectionError(f"Missing frame at {t}s")
+                paths.append(str(dest))
+            shots.append({
+                "shot_index": i, "start": start, "end": end, "duration": end - start,
+                "keyframe_path": paths[len(paths) // 2], "frame_paths": paths, "sample_times": times,
+            })
+    finally:
+        capture.release()
 
     result: dict[str, Any] = {
         "video_id": media["video_id"],

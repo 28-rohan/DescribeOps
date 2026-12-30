@@ -14,9 +14,23 @@ the callback `s09_solve.py` wires into `scheduler.solve(compress_fn=...)`.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from describeops.llm import client as llm_client
+
+
+def preserve_actions(text: str, target_duration: float) -> str | None:
+    """Try dropping an intervening participial modifier before losing a second action."""
+    match = re.fullmatch(
+        r"([^,]+), (?:[a-z]+ing [^,]+), ((?:while|as) [^,]+[.!?])", text
+    )
+    if match is None or not re.search(r"\b(?:is|are|was|were|has|have)\b", match[1]):
+        return None
+    result = f"{match[1]}, {match[2]}"
+    if len(result.split()) <= target_duration * 2.25:
+        return result
+    return None
 
 
 def compress_text(
@@ -41,6 +55,9 @@ def compress_text(
     Returns:
         The shortened text.
     """
+    from describeops.llm.vision import generate_many, shared_model
+
+    shared = shared_model() if backend == "local" and model is None else None
     if model is None:
         model = {
             "local": llm_client.DEFAULT_LOCAL_VLM_MODEL,
@@ -50,12 +67,26 @@ def compress_text(
 
     prompt = (
         "Shorten this audio description sentence so it can be spoken in "
-        f"about {target_duration:.1f} seconds or less, while keeping it "
+        f"at most {max(1, int(target_duration * 1.9))} words ({target_duration:.1f} seconds), while keeping it "
         "objective, present tense, and preserving the single most "
         "important visual detail. Respond with ONLY the shortened "
         "sentence -- no quotes, no commentary, no preamble.\n\n"
         f"Original: {text}"
     )
+
+    if shared:
+        compact = preserve_actions(text, target_duration)
+        if compact:
+            return compact
+        # A text-only turn on the existing caption model avoids loading a second VLM.
+        response = llm_client._dispatch_and_log(
+            "s09_solve_compress", "local", shared, db_path,
+            lambda: generate_many(shared, [([], prompt)], max_tokens=40)[0],
+        )
+        line = response.strip().strip('"')
+        if not line or "\n" in line or not any(c.isalpha() for c in line):
+            raise ValueError("invalid compact narration")
+        return line
 
     return llm_client.complete(
         stage="s09_solve_compress",
@@ -63,4 +94,5 @@ def compress_text(
         messages=[{"role": "user", "content": prompt}],
         backend=backend,
         db_path=db_path,
+        max_tokens=64,
     ).strip()

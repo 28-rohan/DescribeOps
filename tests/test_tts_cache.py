@@ -51,3 +51,20 @@ def test_kokoro_cache_is_keyed_by_path(tmp_path, monkeypatch):
     tts.measure_duration("text", model_path=model_path_b, voices_path=voices_path_b)
 
     assert _FakeKokoro.instances == 2
+
+
+def test_render_reuses_measured_samples(tmp_path, monkeypatch):
+    calls = []
+
+    class Voice:
+        def create(self, text, voice, speed, lang):
+            import numpy as np
+            calls.append(speed)
+            return np.zeros(16000), 16000
+
+    monkeypatch.setattr(tts, "_load_kokoro", lambda *args: Voice())
+    args = {"model_path": tmp_path / "model.onnx"}
+    assert tts.measure_duration("A tree.", **args) == 1
+    tts.synthesize_to_file("A tree.", tmp_path / "out.wav", **args)
+    tts.measure_duration("A tree.", speed=1.2, **args)
+    assert calls == [1.0, 1.2]

@@ -10,7 +10,7 @@ Input: a path to a video file (any container ffmpeg can read).
 Output JSON (`media.json`), all timestamps float seconds from video start::
 
     {
-        "video_id": str,               # video_path stem, used as the run directory name
+        "video_id": str,               # run ID, defaults to filename stem for standalone ingestion
         "source_path": str,            # absolute path to the input video
         "duration_sec": float,
         "width": int,
@@ -36,6 +36,7 @@ and frames/ in place — this stage is idempotent and safe to re-run via
 from __future__ import annotations
 
 import json
+import wave
 import shutil
 from fractions import Fraction
 from pathlib import Path
@@ -161,6 +162,8 @@ def run(
     video_path: str | Path,
     run_dir: str | Path,
     frame_interval_sec: float = 2.0,
+    video_id: str | None = None,
+    fill_silence: bool = False,
 ) -> dict[str, Any]:
     """Ingest a source video: probe, extract audio, dump frames, write media.json.
 
@@ -182,7 +185,7 @@ def run(
     probe = _probe(video_path)
     media = _extract_media_info(probe, video_path)
 
-    media["video_id"] = video_path.stem
+    media["video_id"] = video_id or video_path.stem
     media["source_path"] = str(video_path)
     media["frame_interval_sec"] = frame_interval_sec
 
@@ -190,6 +193,19 @@ def run(
         audio_path = run_dir / "audio.wav"
         _extract_audio(video_path, audio_path)
         media["audio_path"] = str(audio_path)
+    elif fill_silence:
+        # Keep has_audio truthful. Studio and the CLI opt into an aligned bed
+        # for genuinely video-only sources, never on decode errors.
+        audio_path = run_dir / "silence.wav"
+        remaining = round(media["duration_sec"] * 16000)
+        with wave.open(str(audio_path), "wb") as bed:
+            bed.setparams((1, 2, 16000, 0, "NONE", ""))
+            while remaining > 0:
+                count = min(remaining, 16000 * 10)
+                bed.writeframesraw(bytes(2 * count))
+                remaining -= count
+        media["audio_path"] = str(audio_path)
+        media["synthetic_silence"] = True
     else:
         media["audio_path"] = None
 

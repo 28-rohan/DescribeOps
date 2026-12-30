@@ -21,6 +21,8 @@ No JSON schema here — this is a synthesis utility, not a pipeline stage.
 from __future__ import annotations
 
 import wave
+import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -51,10 +53,26 @@ def _load_kokoro(model_path: Path, voices_path: Path) -> Any:
             )
         from kokoro_onnx import Kokoro
 
-        _KOKORO_CACHE[cache_key] = Kokoro(str(model_path), str(voices_path))
+        from describeops.llm.vision import shared_model
+
+        if shared_model() and not os.getenv("ONNX_PROVIDER") and hasattr(Kokoro, "from_session"):
+            import onnxruntime as ort
+
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = min(os.cpu_count() or 1, 4)
+            opts.inter_op_num_threads = 1
+            session = ort.InferenceSession(str(model_path), sess_options=opts,
+                                           providers=["CPUExecutionProvider"])
+            _KOKORO_CACHE[cache_key] = Kokoro.from_session(session, str(voices_path))
+        else:
+            _KOKORO_CACHE[cache_key] = Kokoro(str(model_path), str(voices_path))
     return _KOKORO_CACHE[cache_key]
 
 
+# Keep measured PCM on the host through export. A long silent reel can have
+# more than 32 consecutive lines, causing a full second synthesis pass if
+# the first line evicts the next one during sequential playback.
+@lru_cache(maxsize=96)
 def _synthesize_samples(
     text: str,
     voice: str,
@@ -62,8 +80,25 @@ def _synthesize_samples(
     model_path: Path,
     voices_path: Path,
 ) -> tuple[np.ndarray, int]:
+    from describeops import checkpoints as cp
+    import io
+    import zipfile
+
+    key = cp.key("speech-v1", text, voice, speed, cp.stamp(model_path), cp.stamp(voices_path))
+    if key and key.is_file():
+        try:
+            with np.load(key, allow_pickle=False) as data:
+                samples, rate = data["samples"], int(data["rate"])
+                if rate > 0 and samples.ndim == 1 and samples.size and np.isfinite(samples).all():
+                    return samples, rate
+        except (ValueError, KeyError, EOFError, zipfile.BadZipFile):
+            pass
     kokoro = _load_kokoro(model_path, voices_path)
     samples, sample_rate = kokoro.create(text, voice=voice, speed=speed, lang="en-us")
+    if key:
+        buffer = io.BytesIO()
+        np.savez(buffer, samples=samples, rate=sample_rate)
+        cp.write(key, buffer.getvalue())
     return samples, sample_rate
 
 

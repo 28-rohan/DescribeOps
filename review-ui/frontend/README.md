@@ -1,36 +1,25 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# DescribeOps review studio
 
-## Getting Started
+Run the API and frontend as described in the [repository README](../../README.md). This is a trusted, single-user local tool. Use Node 22 or later. Run the following from this directory to check the web app.
 
-First, run the development server:
-
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+```sh
+npm ci
+npm run lint
+npm run build
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Live browser regression
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Start the API at 127.0.0.1:8000 and the frontend at 127.0.0.1:3000. Install Chrome and the local models. Each test creates a fresh upload and run and uses the local GPU. The fixture is a 15-second, three-shot excerpt of the included Sintel clip (Blender Foundation, CC BY). The test assumes two scheduled lines. Different model generations may require different decisions.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+In PowerShell, from this directory, run
 
-## Learn More
+```powershell
+$env:STUDIO_CLIP = Join-Path $env:TEMP "describeops-studio-sintel.mp4"
+ffmpeg -ss 44.5 -i ../../eval/golden/sintel_clip.mp4 -t 15 -vf scale=640:-2 -c:v libx264 -c:a aac $env:STUDIO_CLIP
+npm run test:e2e
+```
 
-To learn more about Next.js, take a look at the following resources:
+Set `STUDIO_RESULTS` to a local scratch directory to retain screenshots and the downloaded file. The test is skipped when `STUDIO_CLIP` is absent. CI checks lint, builds the frontend and runs API tests separately. The GPU workflow runs locally.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Use **Listen** for the selected draft. Use **Preview mix** for the saved video and voice mix. Playback may initially take time while the server renders audio. **Original** switches back to the uploaded soundtrack. Browser support for codecs other than H.264 video and AAC audio varies.
