@@ -76,7 +76,7 @@ def _write_srt(segments: list[dict[str, Any]], srt_path: Path) -> None:
         lines.append(f"{start_ts} --> {end_ts}")
         lines.append(segment["text"].strip())
         lines.append("")
-    srt_path.write_text("\n".join(lines))
+    srt_path.write_text("\n".join(lines), encoding="utf-8")
 
 
 def _clean_words(raw_words: list[dict[str, Any]]) -> list[dict[str, Any]]:

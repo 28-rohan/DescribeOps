@@ -309,23 +309,55 @@ def _production_prompt(motion: dict, budget: int, dialogue: list[str], capacity:
 def _prefetch(directory, batch, db_path):
     from describeops.llm.vision import generate_many
 
-    pending, requests = [], []
+    from describeops import checkpoints as cp
+    pending, requests, keys = [], [], []
     for shot, frames, _ in batch:
         if vision.notice(shot.get("evidence", {}).get("text", [])):
             continue
         previous = shot.get("previous")
         paths = [previous["path"], *frames] if previous else frames
+        prompt = grounding.task(previous, shot.get("evidence", {}))
+        key = cp.key("captions-v1", cp.stamp(directory), prompt, [cp.stamp(p) for p in paths])
+        saved = cp.read_text(key)
+        if saved:
+            shot["generated_caption"] = saved
+            continue
+        keys.append(key)
         pending.append(shot)
-        requests.append((paths, grounding.task(previous, shot.get("evidence", {}))))
+        requests.append((paths, prompt))
     if not requests:
         return
     start = time.perf_counter()
     answers = generate_many(directory, requests)
     elapsed = (time.perf_counter() - start) / len(requests)
-    for shot, (raw, prompt_size, count) in zip(pending, answers, strict=True):
+    for shot, key, (raw, prompt_size, count) in zip(pending, keys, answers, strict=True):
+        cp.save_text(key, raw)
         llm_client._log_call(db_path, "s06_scenes", "local", directory,
                              prompt_size, count, 0., elapsed)
         shot["generated_caption"] = raw
+
+
+def _check_held_object(scene, directory, paths, db_path):
+    """Ask without the preceding shot or the original claim to avoid priming."""
+    from describeops import checkpoints as cp
+    from describeops.llm.vision import generate_many
+
+    noun = grounding.held_object(scene["description"])
+    if not noun or scene.get("review_only"):
+        return
+    prompt = ("What is clearly visible in the people's hands? "
+              "List only object names, or NONE if unclear.")
+    key = cp.key("held-v1", cp.stamp(directory), prompt, [cp.stamp(p) for p in paths])
+    answer = cp.read_text(key)
+    if not answer:
+        started = time.perf_counter()
+        answer, size, count = generate_many(directory, [(paths, prompt)], max_tokens=14)[0]
+        llm_client._log_call(db_path, "s06_check", "local", directory,
+                             size, count, 0., time.perf_counter() - started)
+        cp.save_text(key, answer)
+    scene["object_check"] = {"claim": noun, "answer": answer}
+    if not grounding.confirms(noun, answer):
+        scene.update(review_only=True, review_reason="held object not confirmed in current frames")
 
 
 def _describe_shot(
@@ -394,6 +426,8 @@ def _describe_shot(
         line = _plain_line(raw, budget)
         if not line:
             return {**base_fields, "error": "unusable alternative caption", "candidate": raw}
+        if not raw.rstrip().endswith((".", "!", "?", '"')) and len(raw.split()) >= 19:
+            base_fields.update(review_only=True, review_reason="possible token limit truncation")
         base_fields["caption_model"] = candidate
         text = line
     else:
@@ -574,6 +608,8 @@ def run(
             previous = shot.get("previous")
             speech = _dialogue(segments, shot["start"], shot["end"])
             scene = _describe_shot(shot, backend, model, Path(db_path), speech, gaps)
+            if directory and scene.get("description"):
+                _check_held_object(scene, directory, frames, Path(db_path))
             if memory and scene.get("description"):
                 check = verification.verify(
                     scene["description"], current, previous["feature"] if previous else None

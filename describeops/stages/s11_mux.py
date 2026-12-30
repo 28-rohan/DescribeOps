@@ -190,11 +190,14 @@ def run(run_dir: str | Path) -> dict[str, Any]:
     if clips and len(subprocess.list2cmdline(cmd).encode("utf-16-le")) > 60_000:
         single = _narration_mix(clips, run_dir / "narration.wav")
         cmd = _build_ffmpeg_command(source_path, single, captions_path, output_path, bed)
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        print(f"command failed: {' '.join(cmd)}")
-        print(result.stderr)
-        raise MuxError(f"ffmpeg mux failed for {source_path}: {result.stderr}")
+    partial = output_path.with_suffix(".partial.mp4")
+    try:
+        result = subprocess.run([*cmd[:-1], str(partial)], capture_output=True, text=True)
+        if result.returncode != 0:
+            raise MuxError(f"ffmpeg mux failed for {source_path}: {result.stderr}")
+        partial.replace(output_path)
+    finally:
+        partial.unlink(missing_ok=True)
 
     mux_result: dict[str, Any] = {
         "video_id": ad_audio_data["video_id"],

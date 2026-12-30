@@ -88,12 +88,24 @@ def run(
     gaps_data = json.loads(gaps_path.read_text())
     drafts_data = json.loads(drafts_path.read_text())
 
-    compress_fn = functools.partial(
+    compress = functools.partial(
         compression.compress_text,
         backend=compression_backend,
         model=compression_model,
         db_path=db_path,
     )
+    def compress_fn(text, duration):
+        from describeops import checkpoints as cp
+        from describeops.llm.vision import shared_model
+        local = shared_model() if compression_backend == "local" and not compression_model else None
+        key = cp.key("compression-v1", cp.stamp(local), text, duration) if local else None
+        cached = cp.read_text(key)
+        if cached:
+            return cached
+        result = compress(text, duration)
+        cp.save_text(key, result)
+        return result
+
     measure_fn = functools.lru_cache(maxsize=None)(tts.measure_duration)
 
     solved = scheduler.solve(

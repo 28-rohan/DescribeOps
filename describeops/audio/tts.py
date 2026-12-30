@@ -80,8 +80,25 @@ def _synthesize_samples(
     model_path: Path,
     voices_path: Path,
 ) -> tuple[np.ndarray, int]:
+    from describeops import checkpoints as cp
+    import io
+    import zipfile
+
+    key = cp.key("speech-v1", text, voice, speed, cp.stamp(model_path), cp.stamp(voices_path))
+    if key and key.is_file():
+        try:
+            with np.load(key, allow_pickle=False) as data:
+                samples, rate = data["samples"], int(data["rate"])
+                if rate > 0 and samples.ndim == 1 and samples.size and np.isfinite(samples).all():
+                    return samples, rate
+        except (ValueError, KeyError, EOFError, zipfile.BadZipFile):
+            pass
     kokoro = _load_kokoro(model_path, voices_path)
     samples, sample_rate = kokoro.create(text, voice=voice, speed=speed, lang="en-us")
+    if key:
+        buffer = io.BytesIO()
+        np.savez(buffer, samples=samples, rate=sample_rate)
+        cp.write(key, buffer.getvalue())
     return samples, sample_rate
 
 

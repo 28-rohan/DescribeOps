@@ -26,7 +26,7 @@ import sys
 from importlib import import_module
 from pathlib import Path
 
-from describeops import preflight
+from describeops import checkpoints, preflight
 
 # (stage number, name, module, output artifact). Order defines the pipeline.
 STAGES: list[tuple[int, str, str, str]] = [
@@ -94,6 +94,7 @@ def run_pipeline(
     compression_backend: str = "local",
     compression_model: str | None = None,
     run_id: str | None = None,
+    resume: bool = False,
 ) -> Path:
     """Run pipeline stages [from_stage, to_stage] over a video.
 
@@ -117,6 +118,16 @@ def run_pipeline(
 
     Returns the run directory the stage artifacts were written to.
     """
+    if resume:
+        if from_stage != 1:
+            raise ValueError("choose either --resume or --from-stage")
+        if not run_id:
+            raise ValueError("automatic recovery requires --run-id")
+        folder = Path(runs_root).resolve() / str(uuid.UUID(run_id))
+        saved = json.loads((folder / "timings.json").read_text())
+        from_stage = saved["last_completed"] + 1
+        if from_stage > to_stage:
+            raise ValueError("requested stages already completed")
     if not 1 <= from_stage <= to_stage <= _MAX_STAGE:
         raise ValueError(
             f"invalid stage range {from_stage}..{to_stage}; "
@@ -137,7 +148,7 @@ def run_pipeline(
     with video_path.open("rb") as source:
         project_id = hashlib.file_digest(source, "sha256").hexdigest()
     manifest = run_dir / "run.json"
-    if from_stage == 1:
+    if from_stage == 1 and not resume:
         run_dir.mkdir(parents=True, exist_ok=False)
         manifest.write_text(json.dumps({
             "project_id": project_id, "run_id": run_id, "source": str(video_path.resolve()),
@@ -159,35 +170,52 @@ def run_pipeline(
         "drafts": (drafts_backend, drafts_model),
     }
 
-    # A failed or partial rerun must not leave old downstream outputs live.
-    for _, _, _, artifact in STAGES[from_stage - 1:]:
-        (run_dir / artifact).unlink(missing_ok=True)
-    for artifact in ("mux.json", "eval.json"):
-        (run_dir / artifact).unlink(missing_ok=True)
+    with checkpoints.exclusive(run_dir):
+        state = run_dir / "timings.json"
+        old = json.loads(state.read_text()) if state.exists() else {}
+        if resume and old.get("last_completed") != from_stage - 1:
+            raise RuntimeError("Run progressed while waiting. Refresh before resuming.")
+        timings = {name: old["stages_sec"][name] for i, name, _, _ in STAGES
+                   if i < from_stage and name in old.get("stages_sec", {})}
+        if from_stage > 3 and not (run_dir / "captions.srt").exists():
+            from describeops.stages.s03_asr import _write_srt
+            segments = json.loads((run_dir / "transcript.json").read_text()).get("segments")
+            if segments:
+                _write_srt(segments, run_dir / "captions.srt")
 
-    timings = {}
-    started = time.perf_counter()
-    for number, name, module_name, artifact in STAGES:
-        if not from_stage <= number <= to_stage:
-            continue
-        print(f"[S{number} {name}] running...", flush=True)
-        stage_started = time.perf_counter()
-        _run_stage(
-            number,
-            module_name,
-            video_path,
-            run_dir,
-            asr_model,
-            llm_backends,
-            compression_backend,
-            compression_model,
-        )
-        timings[name] = round(time.perf_counter() - stage_started, 3)
-        (run_dir / "timings.json").write_text(json.dumps({
-            "from_stage": from_stage, "last_completed": number,
-            "stages_sec": timings, "elapsed_sec": round(time.perf_counter() - started, 3),
-        }, indent=2))
-        print(f"[S{number} {name}] wrote {run_dir / artifact}", flush=True)
+        def record(last, active=None):
+            checkpoints.write(state, json.dumps({
+                "from_stage": from_stage, "last_completed": last, "active_stage": active,
+                "stages_sec": timings, "elapsed_sec": round(sum(timings.values()), 3),
+            }, indent=2).encode())
+
+        record(from_stage - 1)
+        # A failed or partial rerun must not leave old downstream outputs live.
+        for _, _, _, artifact in STAGES[from_stage - 1:]:
+            (run_dir / artifact).unlink(missing_ok=True)
+        for artifact in ("mux.json", "eval.json"):
+            (run_dir / artifact).unlink(missing_ok=True)
+
+        for number, name, module_name, artifact in STAGES:
+            if not from_stage <= number <= to_stage:
+                continue
+            print(f"[S{number} {name}] running...", flush=True)
+            stage_started = time.perf_counter()
+            record(number - 1, name)
+            with checkpoints.scope(run_dir):
+                _run_stage(
+                    number,
+                    module_name,
+                    video_path,
+                    run_dir,
+                    asr_model,
+                    llm_backends,
+                    compression_backend,
+                    compression_model,
+                )
+            timings[name] = round(time.perf_counter() - stage_started, 3)
+            record(number)
+            print(f"[S{number} {name}] wrote {run_dir / artifact}", flush=True)
 
     return run_dir
 
@@ -197,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     run_parser = subparsers.add_parser("run", help="run pipeline stages over a video")
+    run_parser.add_argument("--resume", action="store_true", help="continue after last committed stage")
     run_parser.add_argument("--run-id", help="UUID of the run to resume")
     run_parser.add_argument("video", help="path to the source video file")
     run_parser.add_argument(
@@ -270,6 +299,7 @@ def main(argv: list[str] | None = None) -> int:
             args.video,
             run_id=args.run_id,
             from_stage=args.from_stage,
+            resume=args.resume,
             to_stage=args.to_stage,
             runs_root=args.runs_root,
             asr_model=args.asr_model,

@@ -30,6 +30,7 @@ export default function UploadPanel({
   const [job, setJob] = useState(() => localStorage.getItem("job") || ""),
     [error, setError] = useState(""),
     [stage, setStage] = useState(0),
+    [saved, setSaved] = useState(() => localStorage.getItem("pendingVideo") || ""),
     [sending, setSending] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -50,6 +51,7 @@ export default function UploadPanel({
         }
         localStorage.removeItem("job");
         if (s.status === "done") {
+          localStorage.removeItem("pendingVideo");
           done(s.video_id);
           return;
         }
@@ -69,6 +71,26 @@ export default function UploadPanel({
       clearTimeout(timer);
     };
   }, [job, done]);
+  async function resume() {
+    setSending(true);
+    setError("");
+    try {
+      const r = await api<{ job_id: string; done?: boolean }>(
+        "/api/runs/" + encodeURIComponent(saved) + "/resume", {},
+      );
+      if (r.done) {
+        localStorage.removeItem("pendingVideo");
+        done(saved);
+        return;
+      }
+      localStorage.setItem("job", r.job_id);
+      setJob(r.job_id);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSending(false);
+    }
+  }
   async function upload(file?: File) {
     if (!file || sending || job) return;
     setError("");
@@ -76,7 +98,9 @@ export default function UploadPanel({
     try {
       const body = new FormData();
       body.append("file", file);
-      const r = await api<{ job_id: string }>("/api/upload", body);
+      const r = await api<{ job_id: string; video_id: string }>("/api/upload", body);
+      localStorage.setItem("pendingVideo", r.video_id);
+      setSaved(r.video_id);
       localStorage.setItem("job", r.job_id);
       setJob(r.job_id);
     } catch (e) {
@@ -131,6 +155,9 @@ export default function UploadPanel({
             onChange={(e) => upload(e.target.files?.[0])}
           />
         </label>
+      )}
+      {saved && !job && !sending && (
+        <button onClick={resume}>Resume last video</button>
       )}
       {error && (
         <div className="error" role="alert">

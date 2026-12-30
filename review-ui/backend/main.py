@@ -116,6 +116,8 @@ def run_pipeline_job(job_id: str, video_path: Path) -> None:
         "--runs-root",
         str(RUNS_ROOT),
     ]
+    if job.get("resume"):
+        cmd.append("--resume")
     with log_path.open("w", encoding="utf-8") as log_file:
         try:
             process = _launch(cmd)
@@ -403,12 +405,43 @@ def upload_video(file: UploadFile) -> dict[str, Any]:
     (UPLOAD_DIR / f"{video_id}.json").write_text(
         json.dumps({"name": Path(file.filename).name})
     )
+    return _queue_upload(video_id, video_path)
+
+
+_resume_lock = threading.Lock()
+
+
+@app.post("/api/runs/{video_id}/resume")
+def resume_run(video_id: str) -> dict:
+    try:
+        video_id = str(uuid.UUID(video_id))
+    except ValueError:
+        raise HTTPException(404, "Invalid upload ID")
+    with _resume_lock:
+        for jid, job in list(_jobs.items()):
+            if job["video_id"] == video_id and job["status"] == "running":
+                return {"job_id": jid, "video_id": video_id}
+        folder = _run_dir(video_id)
+        if not (folder / "timings.json").is_file():
+            raise HTTPException(409, "No checkpoint available. Upload the video again.")
+        last = _load_json(folder / "timings.json")["last_completed"]
+        if last >= _TO_STAGE and (folder / "schedule.json").is_file():
+            return {"done": True, "video_id": video_id}
+        source = next((UPLOAD_DIR / (video_id + ext) for ext in _VALID_VIDEO_SUFFIXES
+                       if (UPLOAD_DIR / (video_id + ext)).is_file()), None)
+        if not source:
+            raise HTTPException(404, "Original upload is unavailable.")
+        return _queue_upload(video_id, source, resume=True)
+
+
+def _queue_upload(video_id: str, video_path: Path, resume: bool = False) -> dict:
     job_id = str(uuid.uuid4())
     log_path = UPLOAD_DIR / f"{job_id}.log"
     _jobs[job_id] = {
         "video_id": video_id,
         "status": "running",
         "log_path": str(log_path),
+        "resume": resume,
     }
 
     thread = threading.Thread(target=queued_job, args=(job_id, video_path), daemon=True)

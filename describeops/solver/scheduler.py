@@ -299,6 +299,8 @@ def solve(
                     new_text = compress_fn(text, target_duration)
                     new_duration = measure_fn(new_text)
                 except Exception as exc:  # noqa: BLE001 -- injected callback, must not crash the solve
+                    if isinstance(exc, (MemoryError, OSError)) or "cuda" in str(exc).lower():
+                        raise
                     trace.append(
                         {
                             "shot_index": shot_index,
@@ -390,6 +392,8 @@ def solve(
                     try:
                         merged_duration = measure_fn(merged_text)
                     except Exception as exc:  # noqa: BLE001 -- injected callback, must not crash the solve
+                        if isinstance(exc, (MemoryError, OSError)) or "cuda" in str(exc).lower():
+                            raise
                         trace.append(
                             {
                                 "shot_index": shot_index,

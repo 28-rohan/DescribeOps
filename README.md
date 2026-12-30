@@ -157,3 +157,17 @@ The local caption model uses pose changes to focus on hands and body movement. T
 For a paired evaluation, use the same original video with the Phase 6 and Phase 7 checkouts, keeping the described soundtrack separate. Run `python -m eval.phase4 pairs.json events.csv` with a manifest mapping each film key to its two run directories in that order. The keys in `eval/golden/phase7.json` refer to Tape Territory editions. Their reference events are paraphrased from transcribed described mixes with approximate timing. Inner Sanctum discloses AI-assisted writing and synthetic speech with manual checking. The Killer Shrews has unverified authorship. Keep these results separate from human-authored AD benchmarks. Score the central action manually and review extra claims separately.
 
 For anonymous local captions, the continuity stage checks for a similar grayscale composition within six shots before reusing an appearance match. A camera angle change can split one character across multiple IDs. The exporter combines validated speech clips into a single PCM file when an FFmpeg command approaches the Windows command length limit. This requires additional temporary disk space in the run directory.
+
+### Phase 7.5 recovery
+
+Use **Resume last video** in Studio after a failed upload job, or use the CLI with the original file and the run UUID printed at startup.
+
+```sh
+describeops run movie.mp4 --run-id RUN_UUID --resume
+```
+
+Keep the same working directory, model settings, input path and runs root. If the GPU driver stopped responding, restore CUDA availability before resuming. The CLI checks the source hash and reruns the first unfinished stage. Use `--from-stage N` instead for an intentional rebuild. A run lock prevents two workers from overwriting one project. Reviewed schedules stay protected.
+
+The local Qwen3 path saves individual captions, held-object checks and compressed lines under the run's `.checkpoints` directory. Synthesized samples are saved there too. After interruption, the current stage replays its logic and reuses matching cached results. Frame analysis, transcription and gap detection may still repeat within their own stage. The cache contains private descriptions and narration and uses additional disk space. Keep it local. Start a fresh run when changing the generation configuration. Timing totals cover completed attempts, excluding abandoned attempts.
+
+The vision model can still mistake objects, actions and people. The current-frame check asks about held objects without the original caption or earlier frame. Ambiguous results stay in review. Listen to the mix and check the video before approving export.

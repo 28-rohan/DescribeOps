@@ -449,3 +449,21 @@ def test_reviewed_export_excludes_rejections_and_preserves_original(
     assert len(review.read(run_dir / "reviewed_schedule.json")["placements"]) == 1
     studio.post(ROOT + "/placements/1/review", json={"action": "accept"})
     assert studio.get(url + "/export").status_code == 409
+
+
+def test_resume_after_backend_restart(tmp_path, monkeypatch):
+    import uuid
+    module = _load_app_module(tmp_path / "runs", tmp_path / "uploads")
+    client = TestClient(module.app)
+    uid = str(uuid.uuid4())
+    folder = module.RUNS_ROOT / uid
+    folder.mkdir(parents=True)
+    module.UPLOAD_DIR.mkdir()
+    (module.UPLOAD_DIR / f"{uid}.mp4").write_bytes(b"video")
+    (folder / "timings.json").write_text('{"last_completed": 5}')
+    monkeypatch.setattr(module, "queued_job", lambda *args: None)
+    path = f"/api/runs/{uid}/resume"
+    jid = client.post(path).json()["job_id"]
+    assert module._jobs[jid]["resume"]
+    assert client.post(path).json()["job_id"] == jid
+    assert client.post("/api/runs/bad-id/resume").status_code == 404
