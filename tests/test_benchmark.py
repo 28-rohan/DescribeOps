@@ -27,4 +27,3 @@ def test_benchmark_reports_failed_scene_without_counting_it_as_placed(tmp_path, 
     assert result["calls"] == [["s06_scenes", 12]]
     assert result["peak_allocated_mib"] == 1
     assert not result["placements"] and not result["has_ad_track"]
-

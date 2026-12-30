@@ -71,4 +71,3 @@ def measure(paths: list[str]) -> dict:
     if not pairs:
         return {}
     return {"grid": grid, "intervals": pairs, "peak_change": max(p["changed_fraction"] for p in pairs)}
-
