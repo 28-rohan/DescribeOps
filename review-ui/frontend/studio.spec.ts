@@ -63,6 +63,13 @@ test("upload, retime, approve, reject, preview and download", async ({
   await button("Next line").click();
   await button("Reject").click();
   await expect(button("Restore & approve")).toBeVisible();
+  // Longer inputs have more than two lines. Keep the export gate intact.
+  const count = await page.getByRole("button", { name: /^Move narration / }).count();
+  for (let i = 2; i < count; i++) {
+    await button("Next line").click();
+    await button("Approve").click();
+    await expect(button("Approved")).toBeVisible({ timeout: 30000 });
+  }
   await page.reload();
   await expect(words).toHaveValue("A hooded figure falls.");
   await button("Preview mix").click();

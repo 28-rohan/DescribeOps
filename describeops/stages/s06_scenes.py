@@ -614,6 +614,12 @@ def run(
                 check = verification.verify(
                     scene["description"], current, previous["feature"] if previous else None
                 )
+                item = scene.get("object_check")
+                if item and not scene.get("review_only"):
+                    margin = verification.held_margin(item["claim"], current)
+                    item["clip_margin"] = round(margin, 5)
+                    if margin <= 0:
+                        check["review_reason"] = "held object lacks independent support"
                 scene["verification"] = check
                 scene["verification_frames"] = frames
                 if check["review_reason"]:

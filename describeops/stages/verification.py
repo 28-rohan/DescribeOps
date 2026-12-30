@@ -72,6 +72,17 @@ def probes(line):
             if len(word) > 3 and word.lower() not in stop][:12] if len(words) >= 4 else []
 
 
+def held_margin(noun, current):
+    """Compare the claimed item to a generic object, without the rest of the scene."""
+    import torch
+    model, processor = _load(verifier_path())
+    prompts = [f"a person holding a {noun}", "a person holding an object"]
+    inputs = processor(text=prompts, padding=True, return_tensors="pt").to(model.device)
+    with torch.inference_mode():
+        scores = current @ _features(model.get_text_features(**inputs)).T
+        return float((scores[:, 0] - scores[:, 1]).mean())
+
+
 def verify(line, current, previous=None):
     import torch
     model, processor = _load(verifier_path())

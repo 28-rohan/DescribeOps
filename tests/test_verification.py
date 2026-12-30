@@ -111,3 +111,23 @@ def test_local_candidate_gets_one_context_frame_but_verification_uses_current(mo
     assert checked == [(3, False), (3, True)]
     assert scenes[1]["context_shot"] == 0
     assert all(s["review_only"] for s in scenes)
+
+
+def test_independent_held_object_support(monkeypatch):
+    class Processor:
+        def __call__(self, text, **kwargs):
+            assert text == ["a person holding a camera", "a person holding an object"]
+            return self
+
+        def to(self, device):
+            return {}
+
+    class Model:
+        device = "cpu"
+
+        def get_text_features(self):
+            return torch.eye(2)
+
+    monkeypatch.setattr(check, "_load", lambda path: (Model(), Processor()))
+    assert check.held_margin("camera", torch.tensor([[1., 0.], [0.8, 0.2]])) > 0
+    assert check.held_margin("camera", torch.tensor([[0., 1.]])) < 0

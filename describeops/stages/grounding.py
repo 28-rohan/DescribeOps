@@ -52,7 +52,7 @@ def ground(scene, proof):
         scene.setdefault("original_caption", line)
         line = clean + "."
         scene.update(description=line, actions=[line])
-    if _SPECULATION.search(line) or re.search(r"\b(?:the|an?|of|and|to|on|with|in|as|while|he|she|they|his|her|their|then|or|from|at|by|is|are)\.$", line, re.I):
+    if _SPECULATION.search(line) or re.search(r"\b(?:the|an?|of|and|to|on|with|in|as|while|he|she|they|his|their|then|or|from|at|by|is|are)\.$", line, re.I):
         scene.update(review_only=True, review_reason="speculation or incomplete caption")
     # Pose detections don't establish which of several people a caption means.
     roles = _PERSON.findall(line)
